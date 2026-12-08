@@ -646,6 +646,7 @@ name = "gridcraft-core"
 version = "0.19.1"
 dependencies = [
  "chrono",
+ "js-sys",
  "serde",
  "serde_json",
  "thiserror",

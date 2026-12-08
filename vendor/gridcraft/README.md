@@ -57,6 +57,10 @@ Each change is marked with a comment that starts with `xljs:`.
   `DATESTRING` and `NUMBERSTRING` are new. `functions/src/text.rs` registers them, `lib.rs`
   exports `set_dbcs`.
 
+- **`core/Cargo.toml`**: the dependency on `js-sys` for wasm32, which `src/date.rs` uses there
+  (`js_sys::Date::now()`): RAS builds the engine for the browser.
+- **`core/src/parse.rs`** (`parse_time`): AM/PM is read only after a space, as Excel does (`7 a`
+  is a time; `7a`, `7am` and `7:00a` stay text).
 - **`calc/src/user.rs`** (new, with `pub mod user` in `lib.rs`): functions the host defines
   (user-defined functions, as RAS's stand-in for Excel has the `@udf` functions of a program).
   `Calc::user_functions` holds them; a call to a name that is neither a worksheet function nor a
