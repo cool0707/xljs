@@ -25,7 +25,7 @@ rquickjs = { version = "0.14", features = ["classes", "properties", "macro"] }
 oxc = { version = "0.156", features = ["transformer", "codegen", "semantic", "ast_visit"] }
 oxc_sourcemap = "9"
 umya-spreadsheet = "3.1"
-cfb = "0.14"
+cfb = "0.16"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 # Decompresses the embedded files (src/embed.rs); the same backend as zip.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -46,6 +46,8 @@ rusqlite = { version = "0.41", features = ["bundled", "backup", "column_decltype
 lopdf = { version = "0.46", default-features = false }
 ttf-parser = "0.25"
 subsetter = { version = "0.2", default-features = false }
+# Markdown to HTML: the manuals of test cases (src/testing/manual.rs), for their preview and PDF.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 # The formula engine (vendor/gridcraft/README.md): parser, function library,
 # dependency graph and recalculation, from GridCraft with xljs's changes.
 gridcraft-core = { path = "vendor/gridcraft/core" }
@@ -60,6 +62,7 @@ windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Printing",
   "Win32_NetworkManagement_NetManagement",
   "Win32_Networking_Ldap",
   "Win32_Networking_WinHttp",
@@ -67,6 +70,7 @@ windows = { version = "0.62", features = [
   "Win32_Security_Authentication_Identity",
   "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_Console",
   "Win32_System_JobObjects",
@@ -126,6 +130,10 @@ strip = true
 panic = "unwind"
 
 # umya-spreadsheet with fixes xljs needs (alignment shrinkToFit, inline rich
-# text, array formulas, pictures placed in cells): the `xljs` branch of the fork, based on the 3.1.1 release.
+# text, array formulas, pictures placed in cells, charts, what Excel needs to
+# open a saved workbook): a branch of the fork based on the 3.1.1 release
+# (docs/design/pdf-design.md chapter 7). Leave this pointing at excel-compat:
+# CI builds against the fork's branch of the same name as this branch when
+# there is one (tools/umya-branch.sh).
 [patch.crates-io]
-umya-spreadsheet = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "ccr-d17117e9-t1v8th" }
+umya-spreadsheet = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }

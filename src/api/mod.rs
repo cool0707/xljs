@@ -15,6 +15,7 @@ mod process;
 mod sqlite;
 pub(crate) mod xlsx_calc;
 mod xlsx_cellimage;
+mod xlsx_comment;
 pub(crate) mod gopath;
 pub(crate) mod js;
 pub mod remote;
@@ -23,10 +24,10 @@ mod vba;
 pub(crate) mod xlsx;
 mod xlsx_chart;
 mod xlsx_cond;
-mod xlsx_outline;
+mod xlsx_edit;
 mod xlsx_print;
 mod xlsx_table;
-mod xlsx_geom;
+mod xlsx_merge;
 mod xlsx_shape;
 mod xlsx_style;
 
@@ -46,7 +47,6 @@ use crate::ui::Ui;
 use crate::{Error, i18n};
 
 pub use app::{WindowAssets, page_url};
-pub use xlsx_outline::outline as workbook_outline;
 pub use encoding::{decode, detect_encoding, encode, norm_encoding};
 pub use js::A;
 
@@ -374,6 +374,7 @@ pub(crate) fn install_natives<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs:
     sqlite::install(&n);
     xlsx::install(&n);
     xlsx_style::install(&n);
+    xlsx_comment::install(&n);
     xlsx_print::install(&n);
     pdf::install(&n);
     vba::install(&n);
@@ -433,6 +434,7 @@ fn install_core(n: &N) {
     // while a case is recorded the prelude tells the answers to forms.
     n.val("testMode", env.test.is_some());
     n.val("recording", env.record.is_some());
+    n.val("testShots", env.test.as_ref().is_some_and(|t| t.screens.is_some()));
     match &env.test {
         Some(t) => {
             n.val("computerName", t.computer_name.clone());

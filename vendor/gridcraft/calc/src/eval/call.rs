@@ -71,6 +71,7 @@ impl<'h> Evaluator<'h> {
             "INDEX" => self.index(args),
             "XLOOKUP" => self.xlookup(args),
             "CELL" => self.cell_info(args),
+            "PHONETIC" => self.phonetic(args),
             "TRIMRANGE" => self.trimrange(args),
             "SUBTOTAL" | "AGGREGATE" => self.subtotal(name, args),
             "TEXT" => {
@@ -292,6 +293,8 @@ impl<'h> Evaluator<'h> {
             // A defined name holding a LAMBDA, or a LET-bound lambda.
             return match self.name(name) {
                 Ev::L(l) => self.apply_lambda(&l, args),
+                // xljs: a function the host defines.
+                Ev::V(Value::Error(CellError::Name)) => self.user_call(name, args),
                 Ev::V(Value::Error(x)) => err(x),
                 _ => err(CellError::Name),
             };
@@ -467,5 +470,36 @@ impl<'h> Evaluator<'h> {
         }
         let u = n.to_ascii_uppercase();
         gridcraft_functions::lookup(&u).map(|_| u)
+    }
+
+    /// xljs: a call to a user-defined function ([`super::Host::user_function`]): its arguments evaluated,
+    /// references kept as references (with their values, which makes the cells they refer to be
+    /// calculated first).
+    fn user_call(&mut self, name: &str, args: &[Expr]) -> Ev {
+        let mut list = Vec::with_capacity(args.len());
+        for a in args {
+            let arg = match a {
+                Expr::Missing => crate::UserArg::Missing,
+                _ => match self.eval(a) {
+                    Ev::R(areas) => {
+                        let value = areas.first().map(|ar| self.area_value(ar)).unwrap_or_default();
+                        crate::UserArg::Ref { areas, value }
+                    }
+                    Ev::V(v) => crate::UserArg::Value(v),
+                    Ev::L(_) => crate::UserArg::Value(Value::Error(CellError::Value)),
+                },
+            };
+            list.push(arg);
+        }
+        // `_xludf.` marks a user-defined function whose name is also a worksheet function's.
+        let name = match name.get(..7) {
+            Some(p) if p.eq_ignore_ascii_case("_xludf.") => &name[7..],
+            _ => name,
+        };
+        let call = crate::UserCall { name, args: list, sheet: self.sheet, at: self.at };
+        match self.host.user_function(&call) {
+            Some(v) => Ev::V(v),
+            None => err(CellError::Name),
+        }
     }
 }

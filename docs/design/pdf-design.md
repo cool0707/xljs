@@ -1,4 +1,4 @@
-# PDF 出力（book.toPdf / sheet.toPdf / xljs.htmlToPdf）
+# PDF 出力（book.toPdf / sheet.toPdf / xljs.htmlToPdf / printPreview）
 
 Excel がなくても、ブックを「Excel で印刷したときのページ」で PDF にする機能の設計と実装のメモ。
 シートのレイアウト（ページ分割まで）は Rust で HTML にし、WebView2 に描かせて PDF にする。
@@ -51,14 +51,14 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 | 項目 | 読み方 |
 |---|---|
 | 用紙・向き・拡大縮小 | umya の `PageSetup`（`paperSize` のコード → mm。不明なら A4） |
-| 次のページ数に合わせて印刷 | `fitToPage`（umya）＋ `fitToWidth` / `fitToHeight`（**シートの XML から直接**。umya は属性がないこと＝1 と 0＝自動を区別できない） |
+| 次のページ数に合わせて印刷 | `fitToPage` ＋ `fitToWidth` / `fitToHeight`（umya の `PageSetup`。属性がないこと＝1 と 0＝自動は `has_fit_to_width` / `has_fit_to_height` で区別する） |
 | 余白・ヘッダー/フッターの位置 | `PageMargins`（ないときは Excel の「標準」0.7/0.75/0.3 インチ） |
 | 印刷範囲・印刷タイトル | 定義された名前 `_xlnm.Print_Area` / `_xlnm.Print_Titles`（シートの名前、ブックの `localSheetId` 付きの名前）。複数の範囲は範囲ごとにページを分ける。列全体・行全体（`$A:$Q`）は使用範囲の端まで。数式の印刷範囲（`OFFSET($A$1,0,0,MAX(IFNA(MATCH(10^10,$B:$B),0)+5,43),7)` のような可変の範囲）は `xlsx_calc::eval_area` で計算する（`OFFSET` と単純な参照だけ。計算できなければ使用範囲） |
-| 白黒印刷 | `pageSetup blackAndWhite`（シートの XML から直接）。塗りを消し、文字・罫線を黒にする。`options.blackAndWhite` が優先（`false` で確認用にカラーで出せる） |
-| テーブル（リスト）の書式 | `src/api/xlsx_table.rs`。テーブルの範囲とスタイル名・縞模様などの表示は umya の `Table`、ブック独自のテーブルスタイルは styles.xml の `tableStyles` と `dxfs`（開いたときに `Book::table_styles`）。組み込みの `TableStyleLight1`〜`Dark11` は系統ごとの近似。要素（全体・縞・先頭/最後の列・見出し行・集計行・角のセル）を優先順に重ね、セル自身の塗り・罫線・文字色（既定の黒以外）が優先する |
+| 白黒印刷 | `pageSetup blackAndWhite`（umya の `PageSetup::black_and_white`）。塗りを消し、文字・罫線を黒にする。`options.blackAndWhite` が優先（`false` で確認用にカラーで出せる） |
+| テーブル（リスト）の書式 | `src/api/xlsx_table.rs`。テーブルの範囲とスタイル名・縞模様などの表示は umya の `Table`、ブック独自のテーブルスタイルは umya の `Workbook::table_styles` と `differential_format`（開いたときに `Book::table_styles`）。見出し行のないテーブル（`headerRowCount` 0）は 1 行目から縞を付ける。組み込みの `TableStyleLight1`〜`Dark11` は系統ごとの近似。要素（全体・縞・先頭/最後の列・見出し行・集計行・角のセル）を優先順に重ね、セル自身の塗り・罫線・文字色（既定の黒以外）が優先する |
 | 改ページ | `rowBreaks` / `colBreaks`（`id` は 0 始まりで、その次の行・列から新しいページ） |
-| ページの順序・枠線の印刷 | `pageOrder="overThenDown"`、`printOptions gridLines`（シートの XML から直接） |
-| 非表示のシート | `workbook.xml` の `state`（umya は読まない）。ブックを開いたときに `RawPrint`（`Book::print`）に保持する。シート名の変更に追従する |
+| ページの順序・枠線の印刷 | `pageOrder="overThenDown"`（`PageSetup::page_order`）、`printOptions gridLines`（`PrintOptions::grid_lines`） |
+| 非表示のシート | umya の `Worksheet::state`（スクリプトで表示・非表示を変えたものもそのとおり） |
 | ヘッダー/フッター | `oddHeader` / `oddFooter` の `&L` `&C` `&R`。`&P` `&N` → `counter(page)` / `counter(pages)`、`&D` `&T` `&A` `&F` `&Z`、`&B` `&I` `&U` `&S`、`&"フォント,太字"`、`&nn`（サイズ）、`&K`（色）。先頭ページ・偶数ページ用と画像（`&G`）は使わない |
 
 印刷範囲がなければ使用範囲（値・塗り・罫線（斜線も）のあるセル、値のある結合セル、テーブル、画像・グラフ）。先頭の空の行・列は印刷しない。
@@ -131,16 +131,17 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 
 ブックを開いたときに描画の部品（`xl/drawings/*`、`xl/media/*`、テーマ。`ChartParts`）を保持しておき、描画の XML を順に読む。
 umya-spreadsheet の図形のモデルは一部しか持たないので使わない（新しいブックは描画の部品がないので、umya の画像だけを置く）。
+XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用でフォークの `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
 
 | 要素 | 描き方 |
 |---|---|
-| 図形（`sp`）の形 | SVG の path。アンカーの実寸（pt）を viewBox にする。既定の形（`prstGeom`）は ECMA-376 の定義（Part 1 の付録 "Preset Shape Definitions"、187 種）をそのまま評価する（`src/api/xlsx_geom.rs`）: 調整値（`avLst`）→ ガイドの式（`gdLst`。`*/` `+-` `?:` `pin` `at2` `sin` など。EMU で計算）→ パス（`moveTo` `lnTo` `arcTo` `quadBezTo` `cubicBezTo` `close`。パスごとの `w`/`h` の座標系）。パスごとの塗りの有無・濃淡（`darken` `lighten` など。立方体の側面や額縁の内側）・線の有無も定義のとおり。文字は定義の `rect`（楕円なら内接する四角）の中に置く（反転すると左右・上下も入れ替える）。定義は `src/api/preset_shapes.xml`（`tools/preset-shapes/make.py` で ECMA の XML から名前空間・空白・接続点・ハンドルを除いたもの）。定義にない名前は四角 |
+| 図形（`sp`）の形 | SVG の path。アンカーの実寸（pt）を viewBox にする。既定の形（`prstGeom`）は ECMA-376 の定義（Part 1 の付録 "Preset Shape Definitions"、187 種）をそのまま評価する（フォークの `drawingml::geometry`）: 調整値（`avLst`）→ ガイドの式（`gdLst`。`*/` `+-` `?:` `pin` `at2` `sin` など。EMU で計算）→ パス（`moveTo` `lnTo` `arcTo` `quadBezTo` `cubicBezTo` `close`。パスごとの `w`/`h` の座標系）。パスごとの塗りの有無・濃淡（`darken` `lighten` など。立方体の側面や額縁の内側）・線の有無も定義のとおり。文字は定義の `rect`（楕円なら内接する四角）の中に置く（反転すると左右・上下も入れ替える）。定義はフォークの `src/drawingml/presets.zip` の `preset_shapes.xml`（フォークの `tools/preset-shapes/make.py` で ECMA の XML から名前空間・空白・接続点・ハンドルを除いたもの。zip は deflate で、初めて使うときに展開する）。定義にない名前は四角 |
 | フリーフォーム（`custGeom`） | 既定の形と同じ評価（`avLst` `gdLst` `rect` `pathLst`。`arcTo` も）。`rect` が空（幅 0）なら文字は枠全体 |
 | 線・コネクタ（`cxnSp`） | 既定の形の直線・カギ線（`bentConnector2`〜`5`）・曲線（`curvedConnector2`〜`5`）。矢じりは閉じていないパスに付ける。矢じり（`headEnd` / `tailEnd` の triangle・stealth・arrow・oval・diamond、大きさ sm/med/lg）は SVG の marker。破線（`prstDash`） |
 | 塗り・線 | `spPr` の `solidFill`（グラデーションは最初の色）・`noFill`・`alpha`、`ln` の幅・色。指定がなければ図形のスタイル（`fillRef` / `lnRef` のテーマの色。線の幅は idx から 0.5/1/1.5pt） |
 | 文字（`txBody`） | 段落ごとの揃え、ランの大きさ・太字・斜体・下線・取り消し線・色・フォント（`ea` / `latin`。`+mn-ea` などはブックの既定のフォント）、改行、箇条書きの文字。`bodyPr` の内側の余白・上下の位置・折り返しなし・縦書き。色の既定は `fontRef` |
 | ワードアート（文字の効果） | ランの `rPr` の塗り（`solidFill`・`alpha`・`gradFill` は CSS のグラデーションを `background-clip:text` で文字に・`noFill` は輪郭だけ）、輪郭（`ln` → `-webkit-text-stroke`）、`effectLst` の光彩（`glow` → 2 重の `drop-shadow`）と影（`outerShdw` → `filter:drop-shadow`。`rotWithShape="0"` なら図形の回転を戻す）、反射（`reflection` → 文字を包む `div` の `-webkit-box-reflect`。`stA`/`endA`/`endPos` の濃さで消える）、文字間隔（`spc`）、大文字（`cap`）。図形の `spPr` の `effectLst`（影・光彩・反射）は図形の `div` 全体に（塗りのない図形なら文字に付く。Excel と同じ） |
-| 文字の変形（`bodyPr` の `prstTxWarp`） | 定義は ECMA-376 の "Preset Text Warp Definitions"（`src/api/preset_text_warps.xml`、`tools/preset-shapes/make.py` で作る。40 種）。Rust が文字の枠（内側の余白を除く）でパスを評価して点列にし（`xlsx_geom::text_warp`）、`<div class="xljs-warp" data-warp="{w,h,paths}">` に段落と一緒に出す。印刷ページ（`print-page.js` の `warpText`）が 1 文字ずつ span にして測り、アフィン変換（`matrix`）で置く: パスが偶数なら 2 本ずつが帯の上下で、帯の行を帯いっぱいに引き伸ばす（文字は約 5pt 幅の縦の短冊に分け（`clip-path`）、短冊ごとに上下のパスの間に置くので曲がる）。奇数（アーチ・円・ボタン）なら 1 本ずつに行が乗り、パスの長さいっぱいに並べてパスに垂直に立てる（枠の中心の側に）。行は帯・パスに順に割り振る。グラデーションは行の幅で 1 つ |
+| 文字の変形（`bodyPr` の `prstTxWarp`） | 定義は ECMA-376 の "Preset Text Warp Definitions"（同じ `presets.zip` の `preset_text_warps.xml`、同じ `make.py` で作る。40 種）。Rust が文字の枠（内側の余白を除く）でパスを評価して点列にし（`drawingml::geometry::text_warp`）、`<div class="xljs-warp" data-warp="{w,h,paths}">` に段落と一緒に出す。印刷ページ（`print-page.js` の `warpText`）が 1 文字ずつ span にして測り、アフィン変換（`matrix`）で置く: パスが偶数なら 2 本ずつが帯の上下で、帯の行を帯いっぱいに引き伸ばす（文字は約 5pt 幅の縦の短冊に分け（`clip-path`）、短冊ごとに上下のパスの間に置くので曲がる）。奇数（アーチ・円・ボタン）なら 1 本ずつに行が乗り、パスの長さいっぱいに並べてパスに垂直に立てる（枠の中心の側に）。行は帯・パスに順に割り振る。グラデーションは行の幅で 1 つ |
 | 回転・反転 | 回転は外側の `div` の `transform`（文字も一緒に回る）、反転は SVG の形だけ |
 | グループ（`grpSp`） | 子の位置を子の座標（`chOff` / `chExt`）からグループの枠の割合にして置く（入れ子も） |
 | 画像（`pic`） | `blip` の画像を data URL で（PNG・JPEG・GIF・BMP・SVG。EMF/WMF は描けないので出さない）。SVG の画像は `blip` が画面の大きさの PNG の代替画像なので、拡張（`extLst` の `asvg:svgBlip`）の SVG を使う（PDF でも線のまま）。Excel と同じく枠いっぱいに伸ばす（`preserveAspectRatio` がなければ `none`、`viewBox` がなければ `width` / `height` から） |
@@ -202,6 +203,81 @@ Excel の「セルに配置」の画像はリッチ値で、セルの値とし�
    ページが `error` を送ったときと、途中でウィンドウが閉じたときは失敗。
 6. スクリプト側は `poster.add_pending()` で待っているので、終わるまでプロセスは終了しない。スレッドの転送（`Threaded`）は待たずに UI スレッドへ投げる。
 
+## 3.0 左右の余白の入れ替え（`mirrorMargins`）
+
+両面印刷用に、偶数ページの左右の余白を入れ替える。ページの幅は変わらないのでページの分け方はそのまま。
+`page_rule` がシートの名前付きページに `@page sN:left{margin-left:R;margin-right:L}` を足す（文書は右ページから始まるので、偶数ページが `:left`。
+Chromium の `printToPDF` は名前付きページと `:left` の組み合わせを守る。Playwright の `page.pdf` で確かめた）。数え方は文書全体の通し番号。
+画面（`@media screen`。プレビューと `toHtml`）とプリンター向けの配置では、ページの `style` の `--mm`（入れ替えた余白）を偶数ページ（`mark_pages` が付ける
+属性 `data-even`）が使う。表・裏は元のページ番号ではなく出力する並びで数える（ページを選んだら選んだページの順。`"2,4,6"` を両面に印刷すると
+2・6 が紙の表、4 が裏なので、元の番号で決めると綴じしろがそろわない）。プリンター（`printer_layout`）では用紙の続く範囲が別の印刷ジョブ（表から始まる）なので、
+用紙が変わるところで数え直す（prelude の `printBook` のグループと同じ、`papers` の幅・高さが変わるところ）。PDF は 1 つの文書なのでシートが変わっても続ける。
+`mirrorMargins` を省くと、`duplex`（prelude の `printOptions` が `print` の `duplex` を渡す）で紙がページの左右の辺で裏返るとき
+（縦向きの `"long"`、横向きの `"short"`。シートごとの向きで決める）に入れ替える。プレビューで余白と両面印刷を選ぶだけで綴じしろがそろう。
+
+## 3.0.1 印刷するページ（`pages`）
+
+`"1,3,5-7"` `"8-"` `"-3"`（全角の数字・区切り、`〜` も可）を `xlsx_print::page_selection` が全体のページ数に当てる（最後より後ろは無視、1 ページも残らなければエラー）。
+ページを選ぶとプリンター向けの配置（`PrintOptions::printer`）にして、`mark_pages` が選ばなかったページ（`<section class="xljs-page">`）を HTML から外し、
+残したページに `counter-set:xljs-page <元の番号>` を付ける（&P は元の番号、&N は全体のページ数、表・裏の `data-even` は残したページの順。3.0）。
+`papers[].pages` と `pages` は残したページの数（`print` の用紙ごとのジョブの範囲はこれで数える）、`total` は全体の数（プレビューの「n ページ（全 N ページ）」）。
+PDF の `@page` の余白とページの余白ボックス（`counter(page)`）では印刷したページで数え直してしまうので、プリンター向けの配置を使う。
+
+## 3.1 印刷プレビュー（`printPreview`・`toPdf` の `preview`、`web/print-preview.html` / `print-preview.js`）
+
+Excel の印刷プレビューのように、ページを出して設定を変えてもらう。確定したら変えた設定を重ねた `PrintOptions` を返す（キャンセルは `null`）。
+`toPdf(dest, { preview })` はそれを通してから PDF にする（キャンセルなら PDF を作らずに `null`）。
+
+- **出す設定**（`preview.settings`。prelude の `PREVIEW_SETTINGS`）: `sheets` `pages`（文字列の入力）`paper` `landscape` `scaling` `margin` `blackAndWhite` `gridLines`
+  `centerHorizontally` `charts` `skipBlankPages` `condense`。既定は `PREVIEW_DEFAULT`（シート・ページ・用紙・向き・拡大縮小・余白・白黒）。`toPdf` の `preview`（`"pdf"` のモード）は余白の後に `mirrorMargins` を足す（PDF には `duplex` がなく入れ替えが自動で掛からないため。説明文も PDF 用の `preview.mirrorMarginsPdfHelp`）。`sheets` はブックで印刷できるシートが 2 つ以上のときだけ。
+- **初めの値**: native の `xlsxPrintSetup(book, options)`（`xlsx_print::print_setup`）が、印刷するシートごとに `options` を当てたページ設定
+  （用紙の名前（`paper_name`。名前のない用紙は null）・向き・倍率か「次のページ数」・余白 mm・枠線・白黒・左右中央）を返す。
+  シートによって違う設定（用紙・向き・拡大縮小・余白）は「シートごとの設定」（値 `""`）から始める（向きはそのときだけセグメントではなく選択）。
+- **値**（wire）: 項目の名前と値は `PREVIEW_KEYS`（`scaling` は `"none"` `"page"` `"columns"` `"rows"` `"scale"` `"fit"`＋`scale` `fitWidth` `fitHeight`、
+  `margin` は `"normal"` `"wide"` `"narrow"` `"custom"`＋`marginTop` など。Excel の標準・広い・狭いの mm は `PREVIEW_MARGINS`）。
+  `previewOptions` は初めの値から変わった設定だけを `options` に重ねる（変えなかった設定はシートごとの設定のまま印刷される）。
+- **ネイティブ UI**: 組み込みページ `print-preview.html`（左に設定、右にページ）。設定が変わるたび（数値は入力が止まって 400ms 後）に
+  `{ type: "options", seq, values }` → prelude が `xlsxPrintHtml` とグラフ（`printCharts`）で `{ type: "layout", seq, html, charts, texts, pages }`、
+  誤り（`pdf.empty`・不正な数値・シートなし）は `layoutError`。ページは `print.html?frame` の iframe（`bridge.js` の枠のモードで
+  `postMessage` の `init` / `rendered`）に描かせ、描き終わってから前の iframe と入れ替える（古い `seq` の結果は捨てる）。
+  iframe は文書の大きさ（いちばん広いページ）にして、親が `transform: scale()` で縮める（中のグラフは用紙の大きさのまま描かれる）。
+  表示倍率は「ページ全体」（既定）・「ページ幅」・%。ページの移動は前後のボタン・PageUp/PageDown・←→。Esc でキャンセル。
+- **コンソール・mock**: ページは出さず、同じ項目を `ui.form`（`showForm`）で尋ねる（`showIf` を `hidden` に）。mock の応答は `"form"` の列。
+  テストの記録（`native.recording`）では、ネイティブの画面でも変えた値だけを `form` の応答として記録する（再生はフォームの経路）。
+- テスト: `testdata/scripts/printpreview.test.js`（`print.xlsx`。変えた設定だけが入ること、キャンセル、シートの選択、余白・倍率・空のページなど、`toPdf` の `preview`）。
+  画面は Playwright で `print-preview.html` に偽の `chrome.webview` を付けて `init` / `layout` を送って確かめた。
+
+## 3.2 印刷（`book.print` / `sheet.print`、`xljs.printers`）
+
+ダイアログを出さずにプリンターで印刷する。PDF と同じ見えないウィンドウ（`print.html`）でページを描き、`rendered` のあと
+`ICoreWebView2_16::Print`（WebView2 112 以降。`ICoreWebView2PrintSettings2` でプリンター名・両面・部数・部単位・カラー・ページの範囲）を呼ぶ
+（`webview::print_groups`）。`PdfJob::printer`（`PrinterJob`）があれば印刷、なければ PDF。
+
+- **プリンター向けのレイアウト**（`PrintOptions::printer_layout`。prelude が付ける。スクリプトからは指定できない）: WebView2 の印刷は
+  設定の余白（既定 1cm）で CSS の `@page` の余白を上書きするおそれがあり、そのときは余白の箱（`@top-left` など）のヘッダー/フッターも消える。
+  そこで `@page sN{size:…;margin:0}` にし、各ページ（`section`）を用紙いっぱい（`--pw` × `--ph` − 1pt）にして余白を `padding`（偶数ページは `--mm`）に、
+  ヘッダー/フッターを `section` の中の `.xljs-hf` の箱（`::before` の `content`。位置は `--hl` `--hr` `--ht` `--hb`、左右の入れ替えは `--hl2` `--hr2`）にする（`printer_rule`・`PRINTER_CSS`）。
+  `&P` は `section` を数えるカウンター `xljs-page`、`&N` はページ数の文字列に置き換える。印刷の設定は余白 0・倍率 1・ヘッダー/フッターなし・背景あり。
+  Chromium の PDF で、本体・ヘッダー・フッターの位置が PDF 出力と同じになることを確かめた（`printer_layout` の単体テストは構造のみ）。
+- **用紙**: `xlsxPrintHtml` が `papers`（印刷するシートごとの用紙 mm と ページ数）を返し、prelude が同じ用紙の続くページを 1 つのグループにする。
+  グループごとに `MediaSize` = custom、`PageWidth` / `PageHeight`（縦向きの寸法、インチ）、`Orientation` で 1 回ずつ `Print` する
+  （用紙の違うシートは別の印刷ジョブ。両面・部単位はジョブごと）。
+  ページの範囲は `PageRanges` ではなく、ページにグループのページだけを出させて（`{ type: "pages", group, from, to }` → `print-page.js` の `showPages` が
+  ほかの `section` を `display:none` にし、`&P` のカウンターを `from - 1` から始め、出したグラフが描かれるのを待って `shown`）全部を印刷する。
+  2 回目以降の `Print` で `PageRanges` の始まりが 4 ページ目以降だと、ジョブが 0 バイトのままスプールされず完了も返らないため
+  （Microsoft Print to PDF・CubePDF とも。2026-11 に実機で確認）。偶数ページの余白は `data-even`（用紙のグループごとに数えたもの）で決まるので、ほかのページを隠しても変わらない。
+- **プリンターの一覧**（`Ui::printers`、`src/ui/native/printers.rs`）: `EnumPrintersW`（ローカルと接続、レベル 4）と `GetDefaultPrinterW`、
+  両面・カラーは `DeviceCapabilitiesW`（`DC_DUPLEX`・`DC_COLORDEVICE`）。mock とテストの再生は架空の 2 台（`mock::mock_printers`）。
+- **プレビュー**: `print` の `preview` は `printPreview` の `"print"` のモード（既定の設定にプリンター・両面・部数を足す、ボタンは「印刷」）。
+  両面・カラーの項目は `onlyFor: { printer: [対応するプリンター] }` で、対応しないプリンターを選ぶと無効になり、結果からも外す（`dropOff`）。
+  `toPdf` の `preview`（`"pdf"` のモード）ではプリンターの設定を出さない。
+- mock は `print("プリンター", n pages, …, duplex=…, copies=…, collate=…, color=…, [1-3 297x210, …])` をログに出す。テストの再生は `print` のイベント。
+  テストは `testdata/scripts/print.test.js`。
+- **実機で確かめたこと**（Microsoft Print to PDF・CubePDF）: `MediaSize` custom は縦向きの寸法＋向きで合う（A4 横・B5 縦）、用紙の違うグループが別のジョブで出る、
+  本体・ヘッダー・フッターの位置とページ番号が PDF 出力と同じ、部数・白黒（グレースケール）が届く。
+  **確かめていないこと**: 両面（両面に対応した仮想プリンターがない）、実物のプリンターの印刷できない領域と余白 0 の兼ね合い。
+- 時間切れ（`PRINT_TIMEOUT`）のときは、プリンターのキューにジョブが残ることがある（`print.timeout` がキューを見るよう案内する）。
+
 ## 4. できないこと・違い
 
 - SmartArt、図形と文字の 3-D（面取り・奥行き・`scene3d`）・内側の影・ぼかし・テーマの効果（`effectRef`）・グラデーション（図形は最初の色で塗る）・パターン、
@@ -215,7 +291,7 @@ Excel の「セルに配置」の画像はリッチ値で、セルの値とし�
 
 ## 5. テスト
 
-- `src/api/xlsx_geom.rs` の単体テスト: すべての既定の形が評価できること、形の path（`arcTo` の楕円・調整値）、文字の枠、塗りの濃淡、フリーフォームのガイド、すべての文字の変形が評価できること（平ら・アーチ・調整値）。
+- フォークの `src/drawingml/geometry.rs` の単体テスト: すべての既定の形が評価できること、形の path（`arcTo` の楕円・調整値）、文字の枠、塗りの濃淡、フリーフォームのガイド、すべての文字の変形が評価できること（平ら・アーチ・調整値）。
 - `src/api/xlsx_table.rs` の単体テスト: テーブルスタイルの読み方、要素の罫線の当て方。
 - `src/api/xlsx_cond/tests.rs`: `testdata/xlsx/conditional.xlsx`（`make_conditional.py`。openpyxl の出力に Excel 2010 の拡張のデータバー（負の値・軸）と `3Stars` を足す）で、強調表示（停止・相対参照の数式・重複・文字列）、カラースケール、データバー、アイコンセット、期間、HTML。
 - `src/api/xlsx_print.rs` の単体テスト: 範囲の読み方、ページの分け方（印刷タイトル・改ページ・非表示）、ヘッダー/フッター、表示形式の色、ページ設定の XML。
@@ -241,8 +317,17 @@ Excel の「セルに配置」の画像はリッチ値で、セルの値とし�
 ## 7. umya-spreadsheet のフォーク
 
 `Cargo.toml` の `[patch.crates-io]` で、本家（MathNya/umya-spreadsheet）の代わりにフォーク
-`cool0707/umya-spreadsheet` の `xljs` ブランチを使う。ブランチは本家の 3.1.1 のタグから切ってある（フォークの master は本家の
-4.0 系）。直したもの:
+`cool0707/umya-spreadsheet` の `excel-compat` ブランチを使う。ブランチは本家の 3.1.1 のタグから切ってある（フォークの master は本家の
+4.0 系）。
+
+フォークを直すときも `Cargo.toml` は書き換えない。フォークに xljs と同じ名前のブランチを push すれば、CI の `tools/umya-branch.sh` が
+`.cargo/config.toml` に `[patch.crates-io]` を足してそのブランチで組み立てる（設定ファイルの `[patch]` は `Cargo.toml` のものより優先される）。
+同じ名前のブランチがなければ `Cargo.lock` が固定したコミットのままで、それが `excel-compat` の先頭より古ければ警告を出す。
+フォークのブランチを `excel-compat` に取り込んだら、xljs 側で `cargo update -p umya-spreadsheet` して `Cargo.lock` を進める。
+RAS も同じブランチを同じやり方で使う（RAS は `.github/scripts/umya-branch.sh`）。xljs と RAS が共有するもの・まだ足りないものの一覧は
+フォークの `FORK.md`、保存で落ちるものは `docs/design/save-fidelity.md`。
+
+直したもの:
 
 - **縮小して全体を表示（`shrinkToFit`）**: 本家の `Alignment` にこの属性がなく、読み込みでも保存でも落ちていた。
   `shrink_to_fit` / `set_shrink_to_fit` を足して styles.xml と読み書きする。xljs では `style({ alignment: { shrink: true } })` で設定し、
@@ -277,6 +362,94 @@ Excel の「セルに配置」の画像はリッチ値で、セルの値とし�
   中身を書かなかった）。`errorStyle`（停止・注意・情報）、`imeMode`、`showDropDown` を読み書きする。
 - **計算の設定（`calcPr`）**: 本家の 4.0 系のコミットを取り込んだ（`Workbook::calculation_properties`。反復計算・手動計算・`fullCalcOnLoad` が保存で残る）。
   データテーブルの数式の `ref` を書く修正も同じく取り込んだ。
+- **Excel で開けなくなるもの（`docs/design/excel-verify.md`）**: Excel 2021 で開いて見つけた。`tests/excel_compat.rs`。
+  - 文字列の制御文字（U+0001 など）をそのまま書き、ブック全体が Excel で開けなかった。Excel と同じく `_xHHHH_` で書き、`_xHHHH_` の形の文字列は
+    `_x005F_` で書く。読むときは戻す。ファイルの中の生の CR LF は（XML の決まりどおり）LF として読む。
+  - 空の `<a:ln w="0"/>` を開始タグとして読み、次の図形の `</a:ln>` まで読み進めていた（後ろの図形が消え、`a:ln` に塗りが 2 つ入って Excel が開けない）。
+  - 空の `<a:prstGeom prst="rect"/>`（openpyxl などが書く）を読まず、画像に `prst=""` を書いて Excel が開けなかった。
+  - ワードアートの文字の変形（`a:prstTxWarp`）・自動調整（`a:noAutofit`・`a:normAutofit`）・縦書き（`bodyPr` の `vert` ほか読まない属性）、
+    テキストボックスの印（`cNvSpPr` の `txBox`・`a:spLocks`）、フリーフォームの形（`a:custGeom`。読んだ XML のまま）が保存で落ちていた。
+  - 定義のない組み込みの表示形式（ID 5〜8・23〜26・41〜43 など。日本語版 Excel が書く）を表示形式なしとして読み、保存でそれらのスタイルが 1 つにまとめられていた。
+    ID だけの組み込みの表示形式として持つ。
+- **セル以外の機能（`docs/design/save-fidelity.md`）**: Excel 2021 に機能を入れたブックを作らせて見つけた。`tests/excel_features.rs`。
+  - 縦横比を固定しない画像を `<a:picLocks noChangeAspect="2"/>`（真偽値でない値）で書き、Excel で開けなかった（本家から）。
+  - 外部リンク・スライサーとそのキャッシュ・タイムラインとそのキャッシュ・ピボットテーブルとキャッシュ・フォームコントロールのプロパティ・カスタム XML の部品が
+    落ちていた（外部リンクとタイムラインは Excel で開けなくなった）。読んだまま持って書き戻す（`KeptRelationships`。7 章の上のグラフと同じ仕組み）。
+    ピボットはモデルに読まない（xljs は使わない）。ピボットキャッシュはブックとピボットテーブルの両方から参照されるので 1 度だけ書く。
+  - シートの読まない `ext`（スパークライン・スライサーとタイムラインの一覧）と `controls`、`styles.xml` の `tableStyles`（独自のテーブルスタイル）と `extLst`
+    （スライサー・タイムラインのスタイル）を読んだまま書き戻す。描画のスライサー・タイムラインの枠もグラフと同じく `KeptAnchor` に持つ。
+  - 行・列のグループ（`outlineLevel`・`collapsed`）、ふりがな（共有文字列の `rPh`・`phoneticPr`、セルの `ph`）、`pageSetup` のモデルにない属性
+    （`blackAndWhite`・`firstPageNumber` など）、差分書式の `<b val="0"/>`・`<i val="0"/>` が落ちていた。
+- **シートの名前の変更**: 本家の `Workbook::set_sheet_name` は名前を変えるだけで、そのシートを参照する数式などは古い名前のままだった
+  （シートの名前の定義だけは、どのシートを指していてもそのシートに書き換えていた）。Excel と同じく、セルの数式・名前の定義・入力規則（2010 の拡張も）・
+  条件付き書式（`cfvo` も）・テーブルの計算列・ピボットテーブルの元データと、読んだまま持っている部品（グラフの `c:f`・`cx:f`、スパークラインなど
+  シートの `ext` の `xm:f`、フォームコントロールの `fmlaLink`・`fmlaRange`、ピボットキャッシュの `worksheetSource` の `sheet`）の参照を書き換える
+  （`helper/sheet_rename.rs`。名前は大文字小文字を区別せずに比べ、必要なら引用符で囲む。外部のブックへの参照・文字列の中・ハイパーリンクは変えない）。
+  2010 の入力規則の数式（`xm:f`）は読んだ文字のまま持つ（アドレスとして読み直すと `OFFSET(...)` などが崩れた）。`tests/rename_sheet.rs`。
+- **スレッド形式のコメント**: 作成者（`xl/persons/person.xml` を読まず、空の一覧と `personId` がすべて 0 の ID を書いていた）・返信のつながり（`parentId`）・
+  解決済み（`done`）・メンション（`mentions`）と、代わりのメモの `xr:uid` が落ちていた。新しいブックに書いたときは Content_Types にコメントと作成者の部品がなかった。
+  行・列の挿入と削除でコメントの位置が動かなかった。`Workbook::persons`、`ThreadedComment` の `person_id`・`parent_id`・`done`・`mentions`、`Comment::uid`。
+  `tests/threaded_comments.rs`。スクリプトの `cell.comment` などは `src/api/xlsx_comment.rs`（代わりのメモを書き換えのたびに作り直す）。
 
-本家の版を上げるときは、`xljs` ブランチを新しいタグへ載せ替える（本家に取り込まれた修正は落とす）。どちらも取り込まれたら
+- **保存で落ちていたもの（2026-11-22。手元のブック 107 冊を属性まで比べて見つけた。`save-fidelity.md` 1 章）**: `tests/format_fidelity.rs`・
+  `tests/excel_compat.rs`・`tests/excel_features.rs`・`tests/vba_project.rs`。
+  - テーブル: 名前付きスタイルのオプション（縞模様。本家の修正）、見出し行の数（見出しのないテーブルに見出しが付いた）、書式の番号などの属性、
+    集計行の数式。
+  - シート: 表示（行列番号・ゼロ値・右から左・数式・枠線の色・アウトライン記号）、印刷の枠線・行列番号、先頭ページと偶数ページの
+    ヘッダー・フッターと `alignWithMargins` など、オートフィルターのボタンを隠した列、フィルターの日付のグループ・色・アイコン、
+    シートと文字列のふりがなの種類（`phoneticPr`）。ブックのシート見出し・スクロールバーの表示。
+  - ウィンドウ枠: 列だけを固定すると `activePane="TopRight"`（Excel にない値）を書いていた。xljs の `freeze` はシートの表示を作り直していたので、
+    元のファイルに `showGridLines` がないと枠線が消えていた（umya がない属性を「表示しない」と読んでいた）。
+  - 書式: `quotePrefix`・`pivotButton`、セルのスタイル（`xfId`。常に標準になっていた）、`readingOrder`、セルのスタイルの `hidden`、色のパレット。
+  - 入力規則のメッセージ: 文字参照（`&#25968;`）や `&amp;` で書いたものが二重にエスケープされていた。
+  - ハイパーリンク: ほかのファイルの場所（アドレスと `location` の両方）の場所が落ちていた。範囲の `ref` で読めなかった（本家の修正）。
+  - 描画: 印刷しない図形（`fPrintsWithSheet`）、代替テキスト（`descr`）、線の始点の矢印（`headEnd`）、図形の文字の下線・上付き、反射などの効果、
+    画像とコネクタのマクロ、SmartArt。
+  - ActiveX コントロール: `xl/activeX` が落ち、シートの `controls` がないリレーションを指したまま残っていた（Excel が修復を求める）。
+  - VBA プロジェクトの署名（`vbaProjectSignature*.bin`）。プロジェクトを置き換えると消える。
+- **保存で落ちていたもの、その 2（2026-11-23。`save-fidelity.md` 2 章の表にあったもの。フォームコントロールの VML と `.xlsb` を除く）**:
+  `tests/kept_as_read.rs`・`tests/excel_features.rs`。
+  - 外部データ: 接続（`xl/connections.xml`）、テーブルとシートのクエリ（`xl/queryTables`。テーブルのリレーションを `Table` が持つ）、データモデル。
+  - パッケージの部品（`_rels/.rels`）: 秘密度ラベル（`docMetadata/LabelInfo.xml`）、リボンのカスタマイズ（`customUI`）など。ブックとそのプロパティ・
+    サムネイル・デジタル署名のほかは読んだまま持つ（`Workbook` の `package_relationships`）。
+  - 図形・画像: アンカーをモデルにも読み、モデルが読んだときのままなら読んだ XML を書く（グラフと同じ仕組み。`KeptShape`）。色の名前（`a:prstClr`）、
+    段落の 2〜9 段目（`a:lvl2pPr`〜）、Excel 2010 の互換用の隠した塗り・線・効果（`a14:hiddenFill`）、グラデーションが残る。画像の部品はモデルが書く。
+    行・列の挿入と削除では両方を動かす。フォームコントロールの図形（`a14:compatExt`）はモデルから書く。
+  - テーマ（`objectDefaults`・グラデーションの形・拡張）とメモの枠（塗り・線の矢印・文字の配置、ほかの形の `v:shapetype`）も同じく読んだまま書く。
+    メモの枠は位置（`x:Anchor`・`x:Row`・`x:Column`）をモデルのものに置き換えて書く。
+  - ブック: `fileVersion`、`fileSharing`、`workbookPr` の属性（`showObjects` など。`Workbook::workbook_pr_attribute`）、ユーザー設定のビュー、`oleSize`、
+    スマートタグ、Web 公開、`fileRecoveryPr`、名前の定義の `function`・`vbProcedure` などの属性、マクロのないブックの `codeName`。
+  - シート: `sheetCalcPr`・`protectedRanges`・`scenarios`・`sortState`・`dataConsolidate`・`customSheetViews`（ビューのプリンターの設定も）・
+    `ignoredErrors`・`smartTags`・`customProperties`・`cellWatches`・`legacyDrawingHF`（ヘッダー・フッターの画像）・`picture`・`webPublishItems`、
+    `sheetPr` の属性と `outlinePr`、ハイパーリンクの `display`（`Hyperlink::display`）。
+  - SmartArt の描画のキャッシュ（`xl/diagrams/drawing*.xml`）。データの `dsp:dataModelExt` の `relId` が描画のリレーションの id を指すので、
+    そのリレーションを決まった id（`rIdDgm…`）で書く。
+  - Word・PowerPoint の文書などの埋め込み（`.xlsx` と `.bin` しか書かず、`oleObject` の `r:id` が画像を指していた）。
+  - 読んだまま持つシートの要素の範囲とセル（範囲の編集の許可・エラーチェックを無視するセル・ウォッチ・並べ替え・シナリオ、ユーザー設定のビューの
+    ウィンドウ枠・選択範囲・改ページ・フィルターの範囲と列の番号）を、行・列の挿入と削除で動かす（`KeptRelationships::shift_elements`）。
+  - ふりがなの設定（シートの既定と文字列ごとの種類・配置・フォント、行・列の表示）、`fileVersion`、書き込みのパスワードと読み取り専用の推奨
+    （`fileSharing`）、エラーチェックを無視するセル（`ignoredErrors`。行・列の挿入と削除で動く）、`sheetCalcPr` は、読んだまま持つのをやめて
+    モデルから設定できるようにした（フォークの `FORK.md` 2.2）。xljs のスクリプトの API にはまだない。
+  - 名前の定義を編集できるようにした（スコープを指定した追加・検索・削除、コメント・マクロを名前として登録したものの属性）。あわせて、
+    `DefinedName::set_address` が前の参照に足していたこと、シートを削除すると後ろのシートの名前のスコープがずれていたことを直した。
+  - シート・ブックの保護のパスワードのハッシュが Excel と違い、umya で設定したパスワードを Excel が受け付けなかった（SHA-512 の繰り返しの各回で、
+    前の回のハッシュを使っていなかった）。
+  - 読んだまま持つ要素の `r:id` の付け替えを 1 回でする（読んだ id が書く id＝`rIdKept2` と同じ形だと、続けて置き換えて崩れていた）。
+
+足したもの:
+
+- **VBA プロジェクト（xljs と RAS が共用）**: `vba`（`vbaProject.bin` の読み書き。RAS の `crates/ras-ovba` から移した。`.xls` の
+  `_VBA_PROJECT_CUR` は `VbaProject::read_storage`）。xljs の `src/vba` はブックの形（zip・`.xls`・`.xlsb`）を見分けて渡すだけ。
+- **モデルから読めるようにしたもの**: xljs がファイルを開き直して読んでいたもの・保存後に書き換えていたもの
+  （標準のフォント `Workbook::default_font` / `set_default_font`、テーブルスタイル `table_styles` / `differential_format`、ページ設定の
+  `has_fit_to_width`・`black_and_white`・`page_order`、印刷の枠線 `PrintOptions::grid_lines`、`date1904`）。RAS も同じものを使う。
+- **描画を読む部品（xljs と RAS が共用）**: 描画・グラフ・VML・テーマなどの部品を読む小さな XML の木 `xml_tree`（`Node`。深さ 256 より下は捨てる。
+  `parse` は整形式のみ、`parse_partial` は読めたところまで、`parse_lenient` は終了タグを開始タグと照らさない＝VML 用）と、それを読む `drawingml`:
+  図形の形（`geometry`。既定の形・ワードアートの文字の変形・フリーフォーム → SVG のパス。定義は `src/drawingml/presets.zip`、`tools/preset-shapes/make.py` で作る）、
+  色（`color`。テーマ・修飾・塗り・図形のスタイル）、アンカーと変形（`anchor`）、グラフの自動の色・`c:spPr` の色・系列の参照とキャッシュ（`chart`）、
+  部品のリレーション（`package`。プログラムは `Package::xml` だけを実装する）、シートのフォームコントロールと ActiveX コントロール
+  （`controls`。種類・位置・文字・リンクするセル・状態・値。RAS から移した。読むだけで、保存は読んだまま持つ部品のまま。モデルには入れない）。
+  xljs の印刷と RAS のブックの表示が同じものを使う（コントロールは今は RAS だけ。xljs の印刷は描いていない）。HTML/SVG にするところは各プログラムに残す。
+
+本家の版を上げるときは、`excel-compat` ブランチを新しいタグへ載せ替える（本家に取り込まれた修正は落とす）。どちらも取り込まれたら
 `[patch.crates-io]` を消して本家に戻す。

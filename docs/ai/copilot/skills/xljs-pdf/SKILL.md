@@ -5,14 +5,14 @@ description: xljs の PDF 出力（book.toPdf・sheet.toPdf・xljs.htmlToPdf・p
 
 # xljs API リファレンス: PDF
 
-xljs の PDF 出力と PDF の編集です。基本の API（ファイル・Excel・CSV・JSON・フォーム・表・日付など）はスキル `xljs-reference` にあります。ここに書いていない関数・オプションは存在しないものとして扱ってください。
+xljs の PDF 出力と PDF の編集です。基本の API（ファイル・CSV・JSON・フォーム・表・日付など）はスキル `xljs-reference`、Excel は `xljs-excel` にあります。ここに書いていない関数・オプションは存在しないものとして扱ってください。
 
 ## PDF 出力
 
 Excel がなくても、印刷したときと同じページで PDF にできる（Windows の WebView2 を使う。コンソール・mock では使えない）。
 
 ```js
-const book = workbooks.open("請求書.xlsx");
+const book = excel.open("請求書.xlsx");
 await book.toPdf("請求書.pdf");                                  // 非表示でないすべてのシート
 await book.toPdf("一覧.pdf", { sheets: ["一覧"], fitToWidth: 1 }); // 横 1 ページに収める
 await book.sheets["明細"].toPdf("明細.pdf", { paper: "A4", landscape: true, margin: 10 });
@@ -20,10 +20,12 @@ await xljs.htmlToPdf("<h1>報告書</h1><p>本文</p>", "報告書.pdf", { paper
 ```
 
 - ブックのページ設定に従う: 用紙・向き・余白・拡大縮小と「次のページ数に合わせて印刷」・印刷範囲・印刷タイトル・改ページ・ページの順序・ヘッダー/フッター（`&P` `&N` `&D` `&A` `&F` など）・左右中央。
-- `options` で上書きできる: `paper`（`"A3"` `"A4"` `"B5"` `"Letter"` など）`landscape` `scale`（%）`zoom`（%。シートの倍率や「次のページ数に合わせて」にさらに掛ける。はみ出す分だけ縮めたいとき）`fitToWidth` `fitToHeight` `fitToPage` `margin`（mm）`gridLines` `blackAndWhite`（`false` でシートの白黒印刷を無視） `centerHorizontally` `charts: false` `sheets` `skipBlankPages`（`true` で何も印刷されないページ、`"values"` で値のないページ（罫線・塗りだけのページも）を飛ばす） `condense`（`true` か 0〜20 の %。セルと図形の文字の間隔を詰める。Excel の印刷は画面より文字が広く、折り返しが増えたり右端が切れたりするのを画面の見た目に近づける）。
+- `options` で上書きできる: `paper`（`"A3"` `"A4"` `"B5"` `"Letter"` など）`landscape` `scale`（%）`zoom`（%。シートの倍率や「次のページ数に合わせて」にさらに掛ける。はみ出す分だけ縮めたいとき）`fitToWidth` `fitToHeight` `fitToPage` `margin`（mm）`gridLines` `blackAndWhite`（`false` でシートの白黒印刷を無視） `centerHorizontally` `mirrorMargins`（偶数ページで左右の余白を入れ替える。両面印刷用。省略時は `print` の `duplex` が縦向きの長辺綴じ・横向きの短辺綴じなら入れ替える） `charts: false` `sheets` `pages`（印刷するページ。`"1,3,5-7"` `"8-"` やページ番号の配列。ページ番号は元のまま。左右の余白の入れ替えは選んだページの順で数える） `skipBlankPages`（`true` で何も印刷されないページ、`"values"` で値のないページ（罫線・塗りだけのページも）を飛ばす） `condense`（`true` か 0〜20 の %。セルと図形の文字の間隔を詰める。Excel の印刷は画面より文字が広く、折り返しが増えたり右端が切れたりするのを画面の見た目に近づける）。
 - `book.printPages(options)` / `sheet.printPages(options)`: PDF を作らずに、ページの分かれ方を返す（シートごとに `{ sheet, pages, across, down, scale, areas: [{ range, across, down, pages }] }`。`across` が横、`down` が縦のページ数、`scale` は %）。はみ出しの確認と `zoom` の調整に使う（例: `if (sheet.printPages().across > 1) await sheet.toPdf(p, { zoom: 90 })`）。
 - 値・表示形式・フォント・塗り・罫線・結合・折り返し・回転・画像・図形とテキストボックス（Excel の既定の形すべてとフリーフォーム。影・3-D は描かない）・線と矢印・グラフ（`sheet.charts` で描けるもの）を描く。条件付き書式・SmartArt・Excel 2016 以降のグラフは描かない。自動の改ページの位置は Excel と少し違うことがある。
 - `toHtml(options?)` は同じページを HTML の文字列で返す（グラフは空の枠）。
+- 印刷: `await book.print(options?)` / `sheet.print(options?)` でダイアログなしにプリンターで印刷する（ページは `toPdf` と同じ。印刷したら `true`）。プリンターの設定は `printer`（名前。`xljs.printers()` の `name`）`duplex`（`"none"` `"long"`（長辺綴じ） `"short"`）`copies` `collate` `color`（`false` で白黒）。`preview: true` で先に印刷プレビュー（プリンター・両面・部数も選べる。キャンセルなら `false`）。両面（縦向きの長辺綴じ・横向きの短辺綴じ）では偶数ページの左右の余白が自動で入れ替わる（`mirrorMargins: false` で止める）。
+- 印刷プレビュー: `await book.toPdf(p, { preview: true })` で書き出す前に Excel の印刷プレビューのような画面を出す（キャンセルなら `null` を返し、PDF は作らない）。出す設定は `preview: { settings: ["paper", "landscape", "scaling", "margin", "blackAndWhite"] }` のように選ぶ（ほかに `"sheets"` `"pages"` `"mirrorMargins"` `"gridLines"` `"centerHorizontally"` `"charts"` `"skipBlankPages"` `"condense"`。`true` ですべて、`false` で設定なし。`toPdf` のプレビューは既定で「左右の余白を偶数ページで入れ替える」も出す）。`await book.printPreview({ ...options, preview: { settings } })` / `sheet.printPreview(...)` は設定だけを選んでもらい、変えた設定を重ねた options（キャンセルは `null`）を返す。
 
 ## PDF の編集（pdf）
 

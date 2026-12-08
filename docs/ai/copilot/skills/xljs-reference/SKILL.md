@@ -1,17 +1,18 @@
 ---
 name: xljs-reference
-description: xljs（Excel・CSV・JSON を JavaScript で処理する Windows 用の実行環境）の詳しい API リファレンスとレシピ。xljs のスクリプトを書く・直すときに、実行環境・ファイル・Excel（読み書き・書式）・CSV・JSON・進捗表示・入力フォーム（ui.form）・表（ui.table）・日付（dayjs）の全オプションを確かめるために使う。画面の設計とアプリモード・PDF・SQLite・fetch と Active Directory・グラフはそれぞれ別のスキル。
+description: xljs（Excel・CSV・JSON を JavaScript で処理する Windows 用の実行環境）の API リファレンスとレシピ（実行環境・ファイル・CSV・JSON・進捗表示・ui.form・ui.table・dayjs）。スクリプトを書く・直すときにオプションを確かめる。Excel・画面の設計・アプリモード・PDF・SQLite・fetch・AD・グラフは別のスキル。
 ---
 
-# xljs API リファレンス（AI チャット向け）
+# xljs API リファレンス
 
-xljs のスクリプトの基本の API とレシピです。ここに書いていない関数・オプションは存在しないものとして扱ってください。
-次の機能は別のスキルにあります。使うときはそのスキルも読んでください。
+xljs の基本の API とレシピです。ここにない関数・オプションは存在しないものとして扱ってください。
+次の機能は別のスキルを読んでください。
 
 | スキル | 内容 |
 |---|---|
-| `xljs-app-design` | 画面の設計（方針・型・アンチパターン）とアプリモード（`@mode app`） |
-| `xljs-pdf` | PDF 出力（`book.toPdf` など）と PDF の編集（`pdf`） |
+| `xljs-excel` | Excel（`excel.open`・`excel.create`。ブック・シート・セルの読み書き、書式） |
+| `xljs-app-design` | 画面の設計（ツールかアプリかの決め方、フォームアプリ・カスタムアプリの方針・型・アンチパターン）とアプリモード（`@mode app`） |
+| `xljs-pdf` | PDF 出力（`book.toPdf`・`sheet.toPdf`・`xljs.htmlToPdf`）と PDF の編集（`pdf`） |
 | `xljs-sqlite` | SQLite データベース（`sqlite.open`） |
 | `xljs-network` | Web API（`fetch`）と Active Directory（`ad`） |
 | `xljs-chart` | グラフ（`ui.chart`） |
@@ -21,7 +22,7 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 - ES2023 の JavaScript（`async`/`await`、トップレベル `await`、`?.`、`??`、クラス、分割代入、`Object.groupBy`、`Array.prototype.toSorted` など）。TypeScript（`.ts`）もそのまま実行できる。
 - 使えないもの: `require`、npm パッケージ、`process`、`Buffer`、Node.js の `fs`/`path` モジュール、`XMLHttpRequest`・`WebSocket`、`document`/`window`（DOM）、Excel の COM/VBA。
 - `import` は同じフォルダの自作ファイル（`import { f } from "./lib.js"`）と JSON（`import master from "./master.json"`）だけ。
-- 使えるグローバル: `console`、`setTimeout`/`setInterval`、`sleep(ms)`、`exit(code)`、`structuredClone`、`TextEncoder`/`TextDecoder`（Shift_JIS 対応）、`atob`/`btoa`、`Blob`/`File`、`fetch`（HTTP 通信。「Web API（fetch）」の節）、`URL`/`URLSearchParams`、`AbortController`、`Intl`（簡易）、数値・日付の `toLocaleString()`（日本語形式）。
+- 使えるグローバル: `console`、`setTimeout`/`setInterval`、`sleep(ms)`、`exit(code)`、`structuredClone`、`TextEncoder`/`TextDecoder`（Shift_JIS 対応）、`atob`/`btoa`、`Blob`/`File`、`fetch`（HTTP 通信）、`URL`/`URLSearchParams`、`AbortController`、`Intl`（簡易）、数値・日付の `toLocaleString()`（日本語形式）。
 - ファイル系の API は同期（`await` 不要）。`await` が必要なのはダイアログ（`showOpenFilePicker` など）、`ui.form`、`ui.table`（選択するとき）、`sleep`、`fetch`、`h.getFile()` など Promise を返すものだけ（`ui.chart` はすぐ戻る。閉じるまで待つなら `.closed`）。
 - パスを受け取る引数には、文字列のパス・ハンドル・`File` のどれでも渡せる。相対パスはカレントフォルダ基準。エクスプローラーから起動した（ダブルクリック・ドロップ）ときはスクリプトのあるフォルダ（exe ならその exe のフォルダ）がカレントフォルダになる。
 - エラーが起きると、行番号付きのエラーダイアログを表示して終了する。
@@ -45,7 +46,7 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 | `xljs.args` | 引数の配列（exe にドロップしたファイルのパスなど） |
 | `xljs.script` / `xljs.scriptDir` | スクリプトのパス / フォルダ |
 | `xljs.env(name)` | 環境変数（無ければ `null`）。例 `xljs.env("USERPROFILE")` |
-| `path.expandEnv(s)` | `%NAME%` を環境変数で置き換えた文字列。パスを受け取る API は自動で展開する（`fs.readText("%USERPROFILE%\\Desktop\\a.txt")`） |
+| `path.expandEnv(s)` | `%NAME%` を環境変数で置き換えた文字列。パスを受け取る API は自動で展開する（`"%USERPROFILE%\\Desktop"` など） |
 | `xljs.title` | ダイアログのタイトル（代入で変更可） |
 | `exit(code?)` | スクリプトを終了する |
 
@@ -65,6 +66,7 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 - `types`: `[{ description: "Excel", accept: [".xlsx", ".xlsm"] }]`
 - `startIn`: `"desktop"` `"documents"` `"downloads"`、パス、ハンドル（そのファイルのフォルダから開く）
 - 他のアプリで作業中に `alert` が開くと、同じ内容の通知が自動で出る（`ui.autoNotify = false` で止める）。長い処理の終わりは `alert` で十分。
+- キャンセルすると、1 つを返すもの（上のほか `ui.form`・`printPreview`・`toPdf` の `preview`）は `null`、一覧を返すもの（`showOpenFilePicker`・選択の `ui.table`）は `[]`、`print({ preview })` は `false`。
 - `showSaveFilePicker` は保存先を決めるだけで、ファイルはまだ作られない。`types` を省略すると `suggestedName` の拡張子が付く（利用者が `集計` と入力しても `集計.xlsx`）。
 
 ## ファイル・フォルダ
@@ -77,7 +79,7 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 | `h.relativePath` | `walk()` の起点からの相対パス（`"2026/4月.xlsx"`） |
 | `h.exists()` | 存在するか |
 | `h.stat()` | `{ size, mtimeMs, isFile, isDirectory }`（無ければ `null`）。更新日時は `new Date(h.stat().mtimeMs)` |
-| `h.readText(enc?)` / `h.writeText(text, enc?)` / `h.appendText(text, enc?)` | テキストの読み書き（書き込みは UTF-8、`.csv` / `.tsv` は BOM 付き） |
+| `h.readText(enc?)` / `h.writeText(text, enc?)` | テキストの読み書き（書き込みは UTF-8、`.csv` / `.tsv` は BOM 付き。追記は `{ append: true }`） |
 | `dir.walk(options)` | サブフォルダも含めて走査。`.toArray()` で配列、`for...of` でも回せる |
 | `dir.list()` | 直下の項目のハンドルの配列 |
 | `dir.file(name)` / `dir.dir(name)` | 直下のファイル / フォルダのハンドル（存在確認なし） |
@@ -92,14 +94,14 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 |---|---|
 | `fs.file(p)` / `fs.dir(p)` | パスからハンドルを作る |
 | `fs.exists(p)` / `fs.isFile(p)` / `fs.isDirectory(p)` / `fs.stat(p)` | 確認 |
-| `fs.readText(p, enc?)` / `fs.writeText(p, text, enc?)` / `fs.appendText(p, text, enc?)` | テキスト |
+| `fs.readText(p, enc?)` / `fs.writeText(p, text, enc?)` | テキスト（追記は `fs.writeText(p, text, { append: true })`。文字コードは `{ encoding }` でも） |
 | `fs.readBytes(p)` / `fs.writeBytes(p, data)` | バイナリ（`ArrayBuffer`） |
 | `fs.readJSON(p, { dates })` / `fs.writeJSON(p, value, { space, encoding })` | JSON |
 | `fs.readJSONL(p)` / `fs.writeJSONL(p, rows, { append })` | JSON Lines |
-| `fs.list(p)` | 直下の名前（文字列）の配列（隠しファイルも含めるなら `fs.list(p, { hidden: true })`） |
-| `fs.walk(p, options)` / `fs.glob(pattern, { cwd })` | 走査 |
+| `fs.list(p)` | 直下のハンドルの配列（名前は `.map((h) => h.name)`。隠しファイルも含めるなら `{ hidden: true }`） |
+| `fs.walk(p, options)` | 走査（`fs.walk(".", "*.csv")` でカレントフォルダから） |
 | `fs.mkdir(p)` | フォルダ作成（途中のフォルダも作る） |
-| `fs.copy(from, to)` / `fs.rename(from, to)` / `fs.move(from, to)` | コピー・名前変更・移動 |
+| `fs.copy(from, to)` / `fs.rename(from, to)` | コピー / 名前変更・移動 |
 | `fs.remove(p, { recursive })` | 削除（ごみ箱には入らない） |
 | `fs.cwd()` / `fs.chdir(p)` | カレントフォルダ |
 
@@ -114,93 +116,12 @@ xljs のスクリプトの基本の API とレシピです。ここに書いて�
 | API | 説明 |
 |---|---|
 | `shell.showItemInFolder(p)` | エクスプローラーでファイルを選択した状態で開く（配列で複数可） |
-| `shell.openPath(p)` | 既定のアプリで開く（.xlsx なら Excel、フォルダならエクスプローラー） |
-| `shell.openExternal(url)` | ブラウザで開く |
-| `shell.writeShortcutLink(p, [op], { target, args, cwd, description, icon, iconIndex, windowState, hotkey, runAsAdmin })` | ショートカット（.lnk。URL なら .url）を作る・編集する。op は "create"（既定）/ "update"（指定した項目だけ変更）/ "replace"。書いたパスを返す |
+| `shell.open(p)` | 既定のアプリで開く（.xlsx なら Excel、フォルダならエクスプローラー、URL ならブラウザ） |
+| `shell.writeShortcutLink(p, { mode, target, args, cwd, description, icon, iconIndex, windowState, hotkey, runAsAdmin })` | ショートカット（.lnk。URL なら .url）を作る・編集する。mode は "create"（既定）/ "update"（指定した項目だけ変更）/ "replace"。書いたパスを返す |
 | `shell.readShortcutLink(p)` | ショートカットを読む（`target` がリンク先。ほかは上と同じ項目） |
-| `await shell.run(cmd, [args], { cwd, env, window, input, timeout, encoding, onStdout, onStderr, stdout, stderr })` | プログラムを実行して終わるのを待つ。`{ exitCode, ok, stdout, stderr, timedOut, pid }` を返す（0 以外でも例外にしない）。args（配列）があれば直接起動、なければ cmd.exe /c のコマンドライン。window は "default"（コンソールはウィンドウなし）/ "hidden" / "normal" / "minimized" / "maximized"。出力は既定で受け取り、CP932 も自動で読む |
+| `await shell.run(cmd, [args], { cwd, env, window, input, timeout, encoding, onStdout, onStderr, stdout, stderr })` | プログラムを実行して終わるのを待つ。`{ exitCode, ok, stdout, stderr, timedOut, pid }` を返す（0 以外でも例外にしない）。args（配列）があれば直接起動、なければ cmd.exe /c のコマンドライン。window は "default"（コンソールはウィンドウなし）/ "hidden" / "normal" など。出力は既定で受け取り、CP932 も自動で読む |
 | `shell.runSync(cmd, [args], opts)` | run の同期版 |
 | `shell.spawn(cmd, [args], opts)` | 起動して待たない。`{ pid, running, wait(), kill(), write(s), end() }`（stdin: "pipe" で write） |
-
-## Excel
-
-対応形式は `.xlsx` / `.xlsm`。`.xls` は不可。マクロ・ピボットテーブルは保存すると失われることがある。
-
-### ブック
-
-| API | 説明 |
-|---|---|
-| `workbooks.open(p)` | 開く |
-| `workbooks.create({ font? })` | 新しいブック。最初の `addSheet` が既定のシートを置き換える |
-| `book.sheets[0]` / `book.sheets["名前"]` / `book.sheet(名前か番号)` | シート（無ければ `undefined` / `null`）。名前の大文字小文字・前後の空白・全角半角の違いは許す |
-| `book.sheetNames` | シート名の配列 |
-| `book.addSheet(name)` / `book.removeSheet(name)` | 追加・削除 |
-| `book.save()` / `book.save(p)` | 上書き保存 / 別名保存 |
-| `book.close()` | 閉じる（メモリ解放） |
-| `await book.toPdf(p, options?)` / `await sheet.toPdf(p, options?)` | Excel で印刷したときのように PDF に書き出す（「PDF 出力」の節） |
-| `workbooks.readVBA(p)` | マクロブック（.xlsm / .xlsb など）の VBA コード。`{ name, modules: [{ name, type, code, sheet }], text }`、マクロがなければ `null`。`type` は `"standard"` `"class"` `"document"` `"form"`。`text` は全体の Markdown |
-| `workbooks.columnName(3)` → `"C"`、`workbooks.cellName(2, 3)` → `"C2"` | 番地の変換 |
-
-### シートの読み取り
-
-| API | 説明 |
-|---|---|
-| `sheet.toObjects({ header, columns, text, skipEmpty })` | 行をオブジェクトに。`header` は見出しの行番号（既定 1）。`header: 0, columns: ["A列名", ...]` で見出しなし |
-| `sheet.toArrays({ text })` | 2 次元配列（0 始まり）。`text: true` で表示形式どおりの文字列 |
-| `sheet.cell("B2")` / `sheet.cell(行, 列)` | セル（1 始まり） |
-| `cell.value` | 値: number / string / boolean / Date / null |
-| `cell.text` | 表示どおりの文字列 |
-| `cell.formula` | `"=SUM(A1:A3)"`。無ければ `null` |
-| `sheet.getValue("B2")` / `sheet.setValue("B2", v)` | セルの値の読み書き |
-| `sheet.range("A1:C3").values` | 範囲の 2 次元配列（代入で書き込み） |
-| `sheet.rowCount` / `sheet.dimension` | 最終行 / 使用範囲（`"A1:F120"`） |
-| `sheet.name` | シート名（代入で変更） |
-
-- 結合セルの値は左上のセルにだけ入っている。
-- 数式セルの `value` は保存されている計算結果。数式・値を書いたら `book.calculate()` で入る（`skipped` は計算できない数式）。`cell.calc()` は数式 1 つの結果の文字列。`=FILTER(...)` はスピルする。計算シート（見積・積算など）は数式を訳さず、入力セルに書いて `book.calculate()` し結果を読む（元のブックは保存しない）。
-
-### シートへの書き込み
-
-| API | 説明 |
-|---|---|
-| `sheet.write(rows, options)` | オブジェクトの配列（見出し＋データ）か 2 次元配列を書く |
-| `sheet.append(rows, options)` | 最終行の下に追記（見出しは書かない） |
-| `cell.value = v` / `cell.formula = "=..."` | 1 セル |
-
-`write` のオプション:
-
-| オプション | 説明 |
-|---|---|
-| `start` | 書き始めのセル（既定 `"A1"`） |
-| `header` | 見出し行を書くか（既定 `true`） |
-| `columns` | 書く列と順番（`["日付", "金額"]`） |
-| `table` | 表の体裁（見出しの太字・塗り・罫線、データの罫線、列幅自動、先頭行固定、フィルター） |
-| `headerStyle` / `style` / `columnStyles` | 見出し / 全体 / 列ごとの書式（`{ 金額: { format: "#,##0" } }`） |
-| `autoFit` / `freeze` / `filter` | 列幅自動 / 見出しの固定 / フィルター（`table` では既定で有効） |
-
-### 書式
-
-```js
-sheet.style("A1:D1", { bold: true, color: "#FFFFFF", background: "#305496", align: "center" });
-sheet.cell("D10").style({ font: { size: 14, bold: true }, format: "¥#,##0", border: { top: "double" } });
-sheet.range("A3:D10").border({ outline: "medium", inside: { style: "thin", color: "#BFBFBF" } });
-sheet.merge("A1:D1");             // セル結合（unmerge で解除）
-sheet.freeze("A2");               // 1 行目を固定（"B2" で 1 行目と A 列）
-sheet.autoFilter("A3:D10");       // フィルター
-sheet.autoFit();                  // 列幅を内容に合わせる
-sheet.setColumnWidth("A:C", 16);  // 列幅（文字数）
-sheet.setRowHeight(1, 30);        // 行の高さ（ポイント）
-```
-
-| 項目 | 指定 |
-|---|---|
-| 文字 | `bold` `italic` `underline` `strike` `color` `fontSize` `fontName`、または `font: { name, size, bold, italic, color }` |
-| 塗り | `background: "#DDEBF7"`（`null` で塗りなし） |
-| 配置 | `align`（`left` `center` `right`）、`valign`（`top` `center` `bottom`）、`wrap: true`（折り返し） |
-| 表示形式 | `format`: `"#,##0"` `"#,##0.00"` `"0.0%"` `"¥#,##0"` `"yyyy/m/d"` `"yyyy年m月d日"` `"h:mm"` `"@"`（文字列） |
-| 罫線 | `border: "thin"`（全セルの上下左右）、または `{ outline, inside, horizontal, vertical, top, bottom, left, right }`。線種 `"thin"` `"medium"` `"thick"` `"double"` `"dashed"` `"dotted"`、色付きは `{ style: "thin", color: "#999999" }` |
-
-色は `"#RRGGBB"` か `red` などの色名。書式は既存の書式に重ねて適用される（`{ replace: true }` で置き換え）。
 
 ## CSV
 
@@ -259,12 +180,12 @@ for (const [i, f] of files.entries()) {
 p.close();
 ```
 
-## 入力フォーム（ui.form）
+## フォーム（ui.form）
 
-入力は原則このフォームで受け取る（バッチ・他のアプリから自動で呼ばれるときは画面を出さず `xljs.args` や設定ファイルから、使い捨ての処理はダイアログで）。`required` `min` `max` `pattern` と `validate` で入力チェックを必ず入れ、ファイルは中身（シート・列）まで `validate` で確かめる。
+画面は原則このフォームで作る。入力して実行するツールも、開いたまま使うアプリも同じ `ui.form` で、置くもの（入力欄・表・グラフ・ボタン・タブ）と `buttons` / `onChange` の書き方で決まる（形の選び方と型は「画面の設計」。バッチ・他のアプリから自動で呼ばれるときは画面を出さず `xljs.args` や設定ファイルから、使い捨ての処理はダイアログで）。`required` `min` `max` `pattern` と `validate` で入力チェックを必ず入れ、ファイルは中身（シート・列）まで `validate` で確かめる。
 
 ```js
-const v = await ui.form({
+await ui.form({
   title: "請求書作成",
   description: "一覧の各行から請求書を作ります",
   fields: [
@@ -274,18 +195,21 @@ const v = await ui.form({
     { name: "prefix", label: "ファイル名の先頭", type: "text", default: "請求書_", pattern: "[^\\\\/:*?\"<>|]*", patternMessage: "使えない文字があります" },
     { name: "rate", label: "税率(%)", type: "number", default: 10, min: 0, max: 100 },
   ],
-  submit: "作成",
   remember: true,
   validate(v) {                                        // 追加の検証。問題があれば { 項目名: "メッセージ" } を返す
     if (v.rate !== 8 && v.rate !== 10) return { rate: "8 か 10 を入力してください" };
   },
+  buttons: [{ label: "作成", variant: "primary", async onClick(v, form) { // 処理はここに書く（フォームは開いたまま。下の buttons）
+    form.log(`${v.list.name} から請求書を作ります`);
+  } }],
 });
-if (!v) exit();
 ```
+
+`buttons` を省いたフォームは「OK」ボタンだけになり、押すと閉じて値を返す（`const v = await ui.form({ ... }); if (!v) exit();`。`onClick` のないボタンも同じく閉じる）。処理の途中で少し尋ねるだけのときに使い、ツールやアプリの画面は `onClick` のあるボタンで開いたままにする。
 
 | type | 値 |
 |---|---|
-| `text` `password` `textarea` | 文字列 |
+| `text` `password` `textarea` | 文字列（`textarea` の行数は `lines`） |
 | `number` | 数値か `null`（`min` `max` `step`） |
 | `date` | `Date` か `null` |
 | `month` | `"2026-04"` か `null` |
@@ -293,9 +217,9 @@ if (!v) exit();
 | `select` `radio` | 選んだ文字列（`options: ["A", "B"]` または `[{ value, label }]`） |
 | `checkbox` | `true` / `false` |
 | `file` `saveFile` | ファイルハンドルか `null`（`accept: [".xlsx"]`） |
-| `files` | ファイルハンドルの配列 |
+| `files` | ファイルハンドルの配列（行数は `lines`） |
 | `folder` | フォルダハンドルか `null` |
-| `table` | 表から選んだ行（`rows` `columns` `selectable: true | "single"`。色分けは `formats`（下の ui.table）） |
+| `table` | 表から選んだ行（`rows` `columns` `selectable: true | "single"`、`height` は px。色分けは `formats`（下の ui.table）） |
 | `switch` | `true` / `false`（オン・オフのスイッチ） |
 | `checkboxes` | 選んだ文字列の配列（`options` の複数選択。`required` は 1 つ以上） |
 | `segmented` | 選んだ文字列（`options` を横に並べたボタン。`multiple: true` なら配列） |
@@ -303,58 +227,23 @@ if (!v) exit();
 | `slider` | 数値（`min` `max` 既定 0〜100、`step`） |
 | `dateRange` | `{ from: Date, to: Date }` か `null`（`default: { from, to }`。開始 > 終了はエラー） |
 | `tags` | 文字列の配列（Enter かカンマで区切って入力。`pattern` `maxLength` は 1 つずつ） |
-| `note` | 値なし。メッセージの表示（`label` が見出し、`default` が本文、`variant: "info" | "success" | "warning" | "error"`） |
-| `image` | 値なし。画像の表示（`default` に画像ファイルのパス・バイト列・URL。`width` `height` `align: "left" | "center" | "right"`。`label` なしならフォームの幅いっぱい） |
+| `note` | 値なし。メッセージの表示（`label` が見出し、`text` が本文、`kind: "info" | "success" | "warning" | "error"`） |
+| `image` | 値なし。画像の表示（`src` に画像ファイルのパス・バイト列・URL。`width` `height`（px）`align: "left" | "center" | "right"`。`label` なしならフォームの幅いっぱい） |
 
-- 項目の共通オプション: `label` `default` `required` `placeholder`（`select` では未選択の表示になり、初期値が `""`）`help`（説明文）`tooltip`（マウスを重ねたときの説明。ボタンにも付けられる）、`prefix` / `suffix`（入力欄の中の単位。`{ type: "number", prefix: "¥", suffix: "円" }`）、`maxLength`（文字数の上限。「12 / 100」と表示）、`validate(value, values)`（項目ごとの検証。メッセージを返す。入力欄を離れたときにも検証される）。フォームの `validate(values)` は送信時だけ。
-- ウィンドウの大きさは `width` `height`（既定は項目数から決める）。`resizable: false` で大きさを固定する（枠のドラッグ・最大化ができない）。`titleBar: "custom"` で OS のタイトルバーの代わりに自前のタイトルバー（`icon` とタイトル、最小化・最大化・閉じる）を表示する（`ui.table` / `app.open` も同じ。メインウィンドウは `@titlebar custom`）。
-- `onChange(value, values, ctx)`: ユーザーが値を変え、その項目の検証が通ったときに呼ばれる。`ctx.setValue(name, value)` でほかの項目を埋められる（setValue で変えた項目の onChange は呼ばれない）。
+使えるキーは type ごとに決まっていて、合わないキー（`text` の `options` など）やないキーを書くとエラーになる。
 
-```js
-// 1 つ目のファイルを選ぶと、同じフォルダの対になるファイルを自動で設定する
-await ui.form({
-  title: "突合",
-  fields: [
-    { name: "sales", label: "売上", type: "file", accept: [".csv"], required: true, tooltip: "売上_YYYYMM.csv",
-      onChange(h, v, ctx) {
-        const m = h && /^売上_(\d{6})\.csv$/.exec(h.name);
-        if (!m) return;
-        const dir = path.dirname(h.path);
-        for (const [name, file] of [["purchase", `仕入_${m[1]}.csv`], ["stock", `在庫_${m[1]}.csv`]]) {
-          if (!v[name] && fs.exists(path.join(dir, file))) ctx.setValue(name, path.join(dir, file));
-        }
-      } },
-    { name: "purchase", label: "仕入", type: "file", accept: [".csv"], required: true },
-    { name: "stock", label: "在庫", type: "file", accept: [".csv"], required: true },
-  ],
-});
-```
-- 項目の無効化・非表示: `disabled: true` でグレー表示（入力できない）、`hidden: true` で非表示。関数にするとほかの項目の値から決まり、値が変わるたびに見直される（`disabled: (v) => !v.useMail`）。onChange・onSubmit・ボタンの `ctx.setDisabled(name, bool)` / `ctx.setEnabled(name)` / `ctx.setHidden(name, bool)` / `ctx.setVisible(name)` でも切り替えられる（項目の `disabled` / `hidden` を置き換える）。無効・非表示の項目は `required` などの検証をしない（値はそのまま `values` に入る）。コンソール・mock では尋ねない。
-
-```js
-// チェックを外している間は宛先をグレーにし、「その他」を選んだときだけ詳細を出す
-await ui.form({
-  title: "送付",
-  fields: [
-    { name: "useMail", label: "メールで送る", type: "checkbox", default: true },
-    { name: "to", label: "宛先", required: true, disabled: (v) => !v.useMail },
-    { name: "kind", label: "種類", type: "select", options: ["請求書", "見積書", "その他"] },
-    { name: "detail", label: "詳細", required: true, hidden: (v) => v.kind !== "その他" },
-    { name: "lock", label: "宛先を固定", type: "switch",
-      onChange(on, v, ctx) { ctx.setDisabled("kind", on); } },
-  ],
-});
-```
+- 項目の共通オプション: `label` `default` `required` `help`（説明文）`tooltip`（マウスを重ねたときの説明。ボタンにも付けられる）、`validate(value, values)`（項目ごとの検証。メッセージを返す。入力欄を離れたときにも検証される）。入力欄のある type には `placeholder`（`select` では未選択の表示になり、初期値が `""`）、`text` `number` `slider` には `prefix` / `suffix`（入力欄の中の単位。`{ type: "number", prefix: "¥", suffix: "円" }`）、`text` `textarea` `tags` には `maxLength`（文字数の上限。「12 / 100」と表示）。フォームの `validate(values)` はボタンを押したときだけ。
+- ウィンドウの大きさは `width` `height`（既定は項目数から決める）。`resizable: false` で大きさを固定する。`titleBar: "custom"` で OS のタイトルバーの代わりに自前のタイトルバー（`icon` とタイトル）を表示する（ここまで `ui.table` / `ui.chart` / `app.open` も同じ。メインウィンドウは `@titlebar custom`）。
+- `onChange(value, values, form)`: ユーザーが値を変え、その項目の検証が通ったときに呼ばれる（`table` は行を選んだとき。選んだ行をほかの入力欄に出せる）。`form.setValue(name, value)` でほかの項目を埋められる（`values` も変わる。`form` はボタンの onClick と同じで、`form.table` `form.chart` `form.log` も使える。setValue で変えた項目の onChange は呼ばれない。例: 売上のファイルを選んだら、同じフォルダの対になる仕入のファイルを `form.setValue("purchase", path.join(path.dirname(h.path), "仕入_202604.csv"))` で設定する）。
+- 項目の無効化・非表示: `disabled: true` でグレー表示（入力できない）、`hidden: true` で非表示。関数にするとほかの項目の値から決まり、値が変わるたびに見直される（`disabled: (v) => !v.useMail`、`hidden: (v) => v.kind !== "その他"`）。onChange やボタンの onClick から `form.setDisabled(name, bool)` / `form.setHidden(name, bool)` でも切り替えられる（false で戻す）（項目の `disabled` / `hidden` を置き換える）。無効・非表示の項目は `required` などの検証をしない（値はそのまま `values` に入る）。コンソール・mock では尋ねない。
 - `tabs: [{ label: "基本", fields: [...] }, { label: "詳細", fields: [...] }]` でタブ分け。
 - 横に並べる: `{ row: "氏名", fields: [{ name: "last", label: "姓" }, { name: "first", label: "名" }] }` を項目と並べて書く（`row` が左のラベル、各項目の `label` は入力欄の前。`""` で出さない）。値はほかの項目と同じオブジェクト。
-- 右上のツールバー: `toolbar: [{ name: "detail", type: "switch", label: "詳細表示" }, { icon: "gear", tooltip: "設定", onClick(values, ctx) { ... } }]`。`name` のあるものは項目（値は `values`）、ないものはボタン（`label` なしならアイコンだけ。検証せずに `onClick` を呼ぶ。`ctx.setValue` で項目を変えられる。`menu: [{ label, onClick }]` も可）。
-- 複数のフォームを 1 つのウィンドウに: `await ui.forms({ forms: [{ label: "登録", icon: "pen", fields, onSubmit }, { label: "設定", icon: "gear", fields }], side: "left", size: "fixed" })`。サイドメニュー（ハンバーガーで畳める）で切り替える。`side: "right"` で右、`size: "each"` で切り替えるたびにそのフォームの `width` / `height` にする（`"fixed"` は `ui.forms` の `width` / `height`）。戻り値はフォームごとの最後に送信された値（なければ `null`）の配列。
+- 右上のツールバー: `toolbar: [{ name: "detail", type: "switch", label: "詳細表示" }, { icon: "gear", tooltip: "設定", onClick(values, form) { ... } }]`。`name` のあるものは項目（値は `values`）、ないものはボタン（`label` なしならアイコンだけ。検証せずに `onClick` を呼ぶ。`form.setValue` で項目を変えられ、`form.log` はフォームの下に出る。`menu: [{ label, onClick }]` も可）。
+- 複数のフォームを 1 つのウィンドウに: `await ui.forms({ forms: [{ label: "登録", icon: "pen", fields, buttons }, { label: "設定", icon: "gear", fields }], side: "left", size: "fixed" })`。サイドメニュー（ハンバーガーで畳める）で切り替える。`side: "right"` で右、`size: "each"` で切り替えるたびにそのフォームの `width` / `height` にする（`"fixed"` は `ui.forms` の `width` / `height`）。戻り値はフォームごとの最後にボタンを押したときの値（なければ `null`）の配列。
 - `fields` に `{ group: "出力", icon: "file-export", help: "説明", fields: [...] }` を項目と並べて書くと見出し付きのグループになる（タブの中でも可。値は項目と同じく 1 つのオブジェクト）。`collapsed: true` で閉じた状態の「詳細設定」にできる（見出しのクリックで開閉。エラーが出ると開く）。`collapsible: true` は開いた状態で開閉可能。
-- アイコン（Font Awesome Free の名前。`"folder-open"` など）: 項目・タブ・ボタンの `icon`、送信ボタンは `submitIcon`。フォームの `icon` は `titleBar: "custom"` のときだけタイトルバーに出る（それ以外は無視）。
-- アクセントカラー: `accent: "#c42b1c"`（CSS の色。ライト・ダーク共通）か `accent: { light, dark }`。送信ボタン・タブ・フォーカス枠などの色が変わる。
-- 角丸: `radius: "large"`（`"none"` `"small"` `"medium"`（既定）`"large"` `"full"` かピクセル数）。ボタン・入力欄・タブ・表の角の丸み。
-- 背景色: `background: "#fff8e1"`（CSS の色。ライト・ダーク共通）か `background: { light, dark }`。暗い色なら文字・入力欄もダークの配色になる。
-- `table` に `editable: true` を付けるとセルをその場で編集でき、入力のたびに検証してエラーのセルを赤く表示する（エラーが残っていると送信できない）。検証を通った値は元の行オブジェクトに書き込まれる。
+- アイコン（Font Awesome Free の名前。`"folder-open"` など）: 項目・タブ・ボタンの `icon`。フォームの `icon` は `titleBar: "custom"` のときだけタイトルバーに出る（それ以外は無視）。
+- 見た目（`ui.table`・`ui.chart` でも同じ）: `accent`（アクセントカラー）・`background`（背景色。暗い色なら文字もダークの配色）は CSS の色か `{ light, dark }`、`radius`（角丸）は `"none"`〜`"full"` かピクセル数。
+- `table` に `editable: true` を付けるとセルをその場で編集でき、入力のたびに検証してエラーのセルを赤く表示する（エラーが残っているとボタンを実行できない）。検証を通った値は元の行オブジェクトに書き込まれる。
 
 ```js
 const v = await ui.form({
@@ -370,50 +259,34 @@ const v = await ui.form({
     ],
     validateRow: (r) => (r.区分 === "返品" && r.金額 > 10000 ? { 金額: "返品は 1 万円まで" } : ""),
   }],
-  submit: "修正を反映",
+  buttons: [{ label: "修正を反映", variant: "primary" }], // onClick なしは押すと閉じて値を返す
 });
 if (!v) exit();
 // v.rows は（編集済みの）全行。badRows の各オブジェクトも書き換わっている
 ```
-- `onSubmit(v, ctx)` を書くと、送信後もフォームが開いたまま処理し、進捗・ログ・中止ボタンを表示する。出力ファイルを `return` すると「フォルダを開く」ボタンが出る。
+- ボタンに `onClick(v, form)` を書くと、押したあともフォームが開いたまま処理し、進捗・ログ・中止ボタンを表示する。出力ファイルを `return` すると「フォルダを開く」ボタンが出る。
 
 ```js
 await ui.form({
   title: "集計",
   fields: [{ name: "src", label: "フォルダ", type: "folder", required: true }],
-  async onSubmit(v, ctx) {
+  buttons: [{ label: "集計", variant: "primary", async onClick(v, form) {
     const files = v.src.walk("*.xlsx").toArray();
-    for (const h of ctx.withProgress(files)) {  // 中止ボタンが押されると onSubmit はここで終わる
-      ctx.log(h.relativePath);      // ログ欄に表示（ctx.error で赤字）
+    for (const h of form.withProgress(files)) {  // 中止ボタンが押されると onClick はここで終わる
+      form.log(h.relativePath);      // ログ欄に表示（form.error で赤字）
     }
     // ... 保存
     // return dest;
-  },
+  } }],
 });
 ```
 
-- `ctx.table(name, rows, columns?)` で `table` 項目の行（と列）を入れ替えられる（`onSubmit`・ボタンの `onClick`・項目の `onChange` のどれからでも）。結果の一覧を同じウィンドウに出す、登録のあとに一覧を読み直す、条件を変えたら絞り込む、に使う。最初は `rows: []` で空の表を置いておける。
-- 処理が終わるとフォームは入力できる状態に戻り、値を変えて続けて実行できる（閉じるのは利用者）。
-- フォームの表でできないこと: 行の追加・削除、セルを変えたときにほかのセルを変えること（セルの `onChange` はない。検査は `validate` / `validateRow`）。これらが要るならアプリモード。
+- `form.table(name, rows, columns?)` で `table` 項目の行（と列）を入れ替えられる（ボタンの `onClick`・項目の `onChange` のどちらからでも）。結果の一覧を同じウィンドウに出す、登録のあとに一覧を読み直す、条件を変えたら絞り込む、に使う。最初は `rows: []` で空の表を置いておける。
+- フォームの表でできないこと: 表の上での行の追加・削除（スクリプトが `form.table` で行を入れ替えることはできる）、セルを変えたときにほかのセルを変えること（セルの `onChange` はない。検査は `validate` / `validateRow`）。これらが要るならカスタムアプリ（アプリモード）。
 
-- `buttons: [{ label, onClick(v, ctx) }]` で送信ボタンの左にボタンを追加できる。押すと onClick が onSubmit と同じように動く（ウィンドウは開いたまま。押したボタンは終わるまでスピナーを表示）。`validate: false` で検証なし、`close: true` で正常終了後に閉じる。`submit: false` で送信ボタンを出さない。`ctx.setValue(name, value)` で項目の値を変えられる。
-- ボタンの `variant`: `"primary"`（塗りつぶし）`"destructive"`（赤。削除など）`"ghost"`（枠なし）。`confirm: "削除しますか？"` で実行前に確認する（検証のあと）。
+- `buttons: [{ label, onClick(v, form) }]` でフォームの下にボタンを並べる。押すと検証してから onClick が動く（ウィンドウは開いたまま。押したボタンは終わるまでスピナーを表示）。`onClick` のないボタンは検証して閉じ、値を返す。`validate: false` で検証なし、`close: true` で onClick の正常終了後に閉じる。`onSubmit`・`submit`・`submitIcon` はない（書くとエラー）。`form.setValue(name, value)` で項目の値を変えられる。
+- ボタンの `variant`: `"primary"`（塗りつぶし。Enter で押されるボタンで 1 つまで。なければ Enter では何も押されない）`"destructive"`（赤。削除など）`"ghost"`（枠なし）。`confirm: "削除しますか？"` で実行前に確認する（検証のあと）。
 - `menu: [{ label, onClick, ... }]` でスプリットボタン（本体と ▼ のメニュー）。`onClick` なしで `menu` だけなら、メニューを開くだけのボタン。
-
-```js
-await ui.form({
-  title: "名簿",
-  fields: [{ name: "file", label: "名簿", type: "file", accept: [".xlsx"], required: true }, { name: "count", label: "件数", type: "number" }],
-  buttons: [
-    { label: "件数を確認", onClick(v, ctx) { ctx.setValue("count", workbooks.open(v.file).sheets[0].toObjects().length); } },
-    { label: "その他", menu: [
-      { label: "名簿を削除", variant: "destructive", confirm: "名簿を削除しますか？", onClick(v) { fs.remove(v.file); } },
-    ] },
-  ],
-  submit: "作成",
-  async onSubmit(v, ctx) { /* ... */ },
-});
-```
 
 ## 表の表示（ui.table）
 
@@ -424,11 +297,11 @@ const picked = await ui.table(rows, { title: "選択", selectable: "multiple" })
 const [one] = await ui.table(rows, { selectable: "single" });
 ui.table(rows, {
   columns: ["名前", { key: "size", label: "サイズ", width: 80 }],
-  onDoubleClick(e) { shell.openPath(e.row.handle); },      // e: { row, index, column, value, close() }
+  onDoubleClick(e) { shell.open(e.row.handle); },          // e: { row, index, column, value, close() }
 });
 ```
 
-表は並べ替え・絞り込み（全体と列ごと）・列の固定・列の表示/非表示・幅の変更・コピー・CSV / Excel への保存が画面上でできる（フォームの `table` 項目も同じ）。スクリプトで作らない。
+表は並べ替え・絞り込み（全体と列ごと）・列の固定・列の表示/非表示・幅の変更・コピー・CSV / Excel への保存が画面上でできる（フォームの `table` 項目も同じ）。スクリプトで作らない。数値の表示形式は列の `format: '#,##0"円"'`（値は数値のまま）。
 
 色分けは `formats`（`ui.table` とフォームの `table` 項目で共通）。先の規則が優先。
 
@@ -442,7 +315,8 @@ ui.table(rows, { formats: [
 ] });
 ```
 
-- `ui.table` は表示と選択だけで、セルは編集できない。編集させるときは `ui.form` の `type: "table"` に `editable: true`（上の「入力フォーム」）。
+- 表示だけの表は `const view = ui.table(rows)` の `view.update(rows)` で行を差し替えられる（並べ替え・絞り込みは解除）。
+- `ui.table` は表示と選択だけで、セルは編集できない。編集させるときは `ui.form` の `type: "table"` に `editable: true`（上の「フォーム」）。
 - `onDoubleClick` は `ui.table` だけにある（フォームの表にはない）。`e.column` はダブルクリックした列の見出し（行番号の欄なら `null`）、`e.key` は列のキー。`selectable: "single"` と一緒に指定すると、ダブルクリックでは OK にならない。
 
 ## 日付（dayjs）
@@ -484,7 +358,7 @@ d.toDate();                                      // Date に戻す
 const handles = await showOpenFilePicker({ multiple: true, types: [{ description: "CSV", accept: [".csv", ".tsv", ".txt"] }] });
 if (handles.length === 0) exit();
 
-const book = workbooks.create();
+const book = excel.create();
 for (const h of handles) {
   const rows = csv.read(h);
   const name = path.basename(h.name, path.extname(h.name)).replace(/[\\\/?*\[\]:]/g, "_").slice(0, 31);
@@ -502,9 +376,9 @@ shell.showItemInFolder(dest);
 ```js
 const [h] = await showOpenFilePicker({ types: [{ description: "Excel", accept: [".xlsx"] }] });
 if (!h) exit();
-const book = workbooks.open(h);
+const book = excel.open(h);
 const sheet = book.sheets[0];
-const rows = sheet.toObjects();
+const rows = sheet.toRowObjects();
 const key = prompt("分ける列の名前", Object.keys(rows[0] ?? {})[0] ?? "");
 if (!key) exit();
 
@@ -512,12 +386,12 @@ const outDir = path.join(path.dirname(h), "分割");
 fs.mkdir(outDir);
 const groups = Object.groupBy(rows, (r) => String(r[key] ?? "(空欄)"));
 for (const [name, list] of ui.withProgress(Object.entries(groups), "分割中")) {
-  const out = workbooks.create();
+  const out = excel.create();
   out.addSheet(sheet.name).write(list, { table: true });
   out.save(path.join(outDir, `${name.replace(/[\\\/:*?"<>|]/g, "_")}.xlsx`));
 }
 alert(`${Object.keys(groups).length} ファイルに分けました`);
-shell.openPath(outDir);
+shell.open(outDir);
 ```
 
 ### 3. ひな形（テンプレート）に 1 行ずつ差し込んで、行の数だけファイルを作る
@@ -534,11 +408,11 @@ const v = await ui.form({
 });
 if (!v) exit();
 
-const rows = workbooks.open(v.list).sheets[0].toObjects();
+const rows = excel.open(v.list).sheets[0].toRowObjects();
 const safe = (s) => String(s ?? "").replace(/[\\\/:*?"<>|]/g, "_");  // ファイル名に使えない文字を置き換える
 let count = 0;
 for (const r of ui.withProgress(rows, "作成中")) {
-  const book = workbooks.open(v.template);   // 毎回ひな形を開き直す
+  const book = excel.open(v.template);       // 毎回ひな形を開き直す
   const ws = book.sheets[0];
   ws.cell("B3").value = r.顧客名;
   ws.cell("B4").value = r.住所;
@@ -549,7 +423,7 @@ for (const r of ui.withProgress(rows, "作成中")) {
   count++;
 }
 alert(`${count} 件作成しました`);
-shell.openPath(v.outDir);
+shell.open(v.outDir);
 ```
 
 ### 4. 2 つの一覧を突き合わせる（VLOOKUP の代わり）
@@ -565,7 +439,7 @@ const v = await ui.form({
 });
 if (!v) exit();
 
-const load = (h) => h.name.toLowerCase().endsWith(".csv") ? csv.read(h) : workbooks.open(h).sheets[0].toObjects();
+const load = (h) => h.name.toLowerCase().endsWith(".csv") ? csv.read(h) : excel.open(h).sheets[0].toRowObjects();
 const a = load(v.a);
 const master = new Map(load(v.b).map((r) => [String(r[v.key]).trim(), r]));
 
@@ -577,7 +451,7 @@ const missing = result.filter((r) => r.照合結果 === "なし");
 
 const dest = await showSaveFilePicker({ suggestedName: "突き合わせ結果.xlsx", startIn: v.a });
 if (!dest) exit();
-const out = workbooks.create();
+const out = excel.create();
 out.addSheet("結果").write(result, { table: true });
 out.addSheet("見つからない").write(missing, { table: true });
 out.save(dest);
@@ -590,7 +464,7 @@ shell.showItemInFolder(dest);
 ```js
 const [h] = await showOpenFilePicker({ types: [{ description: "Excel", accept: [".xlsx"] }] });
 if (!h) exit();
-const rows = workbooks.open(h).sheets[0].toObjects().filter((r) => r.日付 instanceof Date);
+const rows = excel.open(h).sheets[0].toRowObjects().filter((r) => r.日付 instanceof Date);
 
 const ym = (d) => dayjs(d).format("YYYY-MM");
 const months = [...new Set(rows.map((r) => ym(r.日付)))].sort();
@@ -604,11 +478,11 @@ const table = Object.entries(Object.groupBy(rows, (r) => r.担当 ?? "(未設定
 
 const dest = await showSaveFilePicker({ suggestedName: "月別集計.xlsx", startIn: h });
 if (!dest) exit();
-const out = workbooks.create();
+const out = excel.create();
 const style = Object.fromEntries([...months, "合計"].map((m) => [m, { format: "#,##0" }]));
 out.addSheet("月別").write(table, { table: true, columnStyles: style });
 out.save(dest);
-shell.openPath(dest);
+shell.open(dest);
 ```
 
 ### 6. exe にドロップしたファイルを処理する（`xljs pack` 用）
@@ -621,7 +495,7 @@ if (targets.length === 0) exit();
 
 const created = [];
 for (const h of ui.withProgress(targets, "変換中")) {
-  const book = workbooks.open(h);
+  const book = excel.open(h);
   for (const sheet of book.sheets) {
     const dest = path.join(path.dirname(h), `${path.basename(h.name, path.extname(h.name))}_${sheet.name}.csv`);
     csv.write(dest, sheet.toArrays({ text: true }), { encoding: "cp932" });

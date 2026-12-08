@@ -1,4 +1,4 @@
-# 引き継ぎ: HTML UI・簡易フォーム・表表示・デバッガ
+# 引き継ぎ: HTML UI・簡易フォーム・テーブル・デバッガ
 
 > Go 版 xljs で書かれた設計メモです。パスや型名は Go 版のもの（`internal/ui/...` → Rust 版では `src/ui/...` など）。プロトコル・ページ側の仕組みは Rust 版でも同じです。
 
@@ -16,7 +16,8 @@ IProgressDialog、コピー可能なエラーダイアログ）、エクスプ�
 
 1. **アプリモード** — HTML で画面を作る。スクリプトと画面が相互に関数呼び出し・イベント・状態共有
 2. **簡易フォーム `ui.form`** — HTML を書かずに入力フォーム（ファイル/フォルダ/設定＋実行ボタン）
-3. **表表示 `ui.table`** — PowerShell の Out-GridView 相当（並べ替え・絞り込み・コピー・選択して返す）
+   （当初の計画。その後、表・グラフ・ボタン・タブ・`onChange`・`ui.forms` が加わり、入力のダイアログではなく画面を作る仕組みになった。入力して実行するツールも、開いたまま使うアプリも作れる。いまの位置づけと使い分けは `docs/ai/reference.md` の「画面の設計」）
+3. **テーブル `ui.table`** — PowerShell の Out-GridView 相当（並べ替え・絞り込み・コピー・選択して返す）
 4. **デバッガ** — PowerShell ISE のようなエディタ一体型。サイズが大きくなりすぎるなら見送り可
 
 ## 0.1 進捗
@@ -181,6 +182,12 @@ IProgressDialog、コピー可能なエラーダイアログ）、エクスプ�
   WebResourceRequested など足りない機能があれば `pkg/edge` を直接使うか、Wails のフォーク
   （`github.com/wailsapp/go-webview2`）を検討。**最初にこの点を調査してから設計を確定する。**
 - WebView2 ランタイムは同梱しない。未インストール時は案内（i18n メッセージ＋ダウンロード URL）を出して終了。
+- 前の実行のブラウザープロセス（同じユーザーデータフォルダ）がまだ終わっていないと、環境の作成が `CO_E_SERVER_EXEC_FAILURE`（0x80080005）か
+  `ERROR_INVALID_STATE`（0x8007139F）で失敗する（Rust 版。`src/ui/native/webview.rs`）。
+  - 作成: この 2 つのときは 0.3 秒ずつメッセージを処理しながら（ウィンドウは応答する）最大 5 秒やり直し（`create_environment`）、だめなら `ui.webview2Busy`。
+    環境とコントローラーを作る間（`embed`）は、ウィンドウの上のカーソルを砂時計付きの矢印（`IDC_APPSTARTING`。`Busy`・`WM_SETCURSOR`）にする。
+  - 終了: 作った環境の `BrowserProcessExited` を見ておき（`watch_browser`。ユーザーデータフォルダごとに 1 つ）、UI スレッドが終わるとき
+    （`thread.rs` の `serve`）に最大 2 秒待つ（`wait_browser_exit`）。ふだんは 0.3 秒ほどで終わる。
 - exe の増分見込み: WebView2 組み込み <1MB、フォーム/表の HTML/CSS/JS ≈0.2MB、エディタ/デバッガ ≈1MB。
   現状 exe ≈24MB。
 
@@ -334,7 +341,7 @@ if (!v) exit();              // キャンセルは null。folder/file 系の値�
   ウィンドウ内に進捗・ログ・完了後の「フォルダを開く」ボタンを表示。キャンセルで `ctx.cancelled`。
 - コンソール UI: 対話入力に置き換え。mock: 応答 JSON の `"form": [{...values}]`（null でキャンセル）。
 
-## 4. 表表示 `ui.table`
+## 4. テーブル `ui.table`
 
 ```js
 ui.table(rows, { title: "集計結果", columns: ["顧客名", "件数", "合計"] });           // 表示のみ

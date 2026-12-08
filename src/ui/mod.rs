@@ -53,6 +53,21 @@ pub struct FileFilter {
     pub patterns: Vec<String>, // e.g. "*.xlsx"
 }
 
+/// What the error dialog offers when a run of a script failed: the full
+/// report (saved to a file or copied) and a way to reach the author.
+#[derive(Debug, Clone, Default)]
+pub struct ErrorReport {
+    /// The report: the error with what is known about the run.
+    pub text: String,
+    /// The suggested file name to save it as.
+    pub file_name: String,
+    /// A mailto: (with subject and body) or http(s) link to the author.
+    pub contact_link: Option<String>,
+    /// Whether contact_link is a mail: the report is put on the clipboard
+    /// first so that it can be pasted into the mail.
+    pub contact_mail: bool,
+}
+
 /// Configures file and directory pickers.
 #[derive(Debug, Clone, Default)]
 pub struct PickerOptions {
@@ -202,12 +217,77 @@ pub struct PdfJob {
     pub charts: String,
     /// The chart texts (see the prelude's chartTexts), as JSON.
     pub texts: String,
-    /// The PDF file to write.
+    /// The PDF file to write (none when printing).
     pub path: String,
+    /// Print on a printer instead of writing a PDF (book.print).
+    pub printer: Option<PrinterJob>,
+}
+
+/// How PdfJob prints (book.print).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct PrinterJob {
+    /// The printer's name ("" = the default printer).
+    pub printer: String,
+    /// "" (the printer's setting), "none", "long" (flip on the long edge) or "short".
+    pub duplex: String,
+    /// Copies (0 = 1).
+    pub copies: u32,
+    /// Print the copies a whole set at a time.
+    pub collate: Option<bool>,
+    /// false: grayscale; true: color; None: the printer's setting.
+    pub color: Option<bool>,
+    /// The pages in runs of the same paper (each run is one print job).
+    pub groups: Vec<PaperGroup>,
+    /// The name of the print job.
+    pub title: String,
+}
+
+/// Pages from..=to (1-based) printed on one paper (mm, as oriented).
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PaperGroup {
+    pub from: usize,
+    pub to: usize,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A printer (Ui::printers).
+#[derive(Debug, Clone, Default, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrinterInfo {
+    pub name: String,
+    pub is_default: bool,
+    /// It can print on both sides.
+    pub duplex: bool,
+    /// It prints in color.
+    pub color: bool,
 }
 
 /// Called once with the outcome of Ui::print_pdf, on any thread.
 pub type PdfDone = Box<dyn FnOnce(Result<()>) + Send>;
+
+/// A picture of a built-in page for a manual (Ui::capture): the page gets
+/// init and then mark, puts red boxes around what mark names and answers
+/// "marked"; the window's client area is then saved as a PNG file.
+#[derive(Clone, Default)]
+pub struct ShotJob {
+    /// The built-in page, with its query ("form.html?shot", "shot.html").
+    pub page: String,
+    /// The page's first message (JSON).
+    pub init: String,
+    /// What to put in red boxes (JSON, { type: "mark", ... }).
+    pub mark: String,
+    /// The size of the page in logical pixels.
+    pub width: i64,
+    pub height: i64,
+    /// The PNG file to write.
+    pub path: String,
+}
+
+/// Called once with the outcome of Ui::capture, on any thread.
+pub type ShotDone = Box<dyn FnOnce(Result<()>) + Send>;
 
 /// The environment variable that overrides the WebView2 user data folder
 /// (default %LOCALAPPDATA%\xljs\WebView2).
@@ -244,6 +324,12 @@ pub trait Ui: Send + Sync {
     fn progress(&self, o: &ProgressOptions) -> Arc<dyn Progress>;
     /// Reports a fatal script error to the user.
     fn show_error(&self, title: &str, message: &str);
+    /// Reports the error that ended a run of a script, offering to save
+    /// the report (and to contact the script's author). UIs that cannot
+    /// offer that show the message only.
+    fn show_error_report(&self, title: &str, message: &str, _report: &ErrorReport) {
+        self.show_error(title, message);
+    }
     /// Opens the file manager with the given files selected.
     fn show_in_folder(&self, paths: &[String]) -> Result<()>;
     /// Opens a file, folder or URL with its default application.
@@ -270,8 +356,19 @@ pub trait Ui: Send + Sync {
     /// Writes job.html as a PDF (WebView2, without showing it) and calls
     /// done when the file is written or the job failed. It may return
     /// before. UIs without WebView2 fail.
-    fn print_pdf(&self, _job: PdfJob, done: PdfDone) {
-        done(Err(crate::err!("pdf.unavailable")))
+    fn print_pdf(&self, job: PdfJob, done: PdfDone) {
+        done(Err(if job.printer.is_some() { crate::err!("print.unavailable") } else { crate::err!("pdf.unavailable") }))
+    }
+    /// The printers of this computer, the default one first. UIs without
+    /// printers have none.
+    fn printers(&self) -> Vec<PrinterInfo> {
+        Vec::new()
+    }
+    /// Saves a picture of a built-in page (WebView2, without showing it)
+    /// and calls done when the file is written or it failed. It may return
+    /// before. UIs without WebView2 fail.
+    fn capture(&self, _job: ShotJob, done: ShotDone) {
+        done(Err(crate::err!("manual.noShots")))
     }
     /// Asks for a user name and a password (Basic authentication of a
     /// proxy or a site); None when cancelled or when the UI cannot.
@@ -291,11 +388,11 @@ pub struct FormOptions {
     pub fields: Vec<FormField>,
     /// A message about the form as a whole (from a previous attempt).
     pub error: String,
-    /// The label of the submit button ("" = none) and those of the other
-    /// buttons. With buttons, the values returned name the one pressed in
-    /// "$button": its index, or null for submit.
-    pub submit: String,
+    /// The labels of the buttons, and the index of the one pressed when the
+    /// answer names none (the primary button). With more than one button,
+    /// the values returned name the one pressed in "$button": its index.
     pub buttons: Vec<String>,
+    pub main: Option<usize>,
     /// The names of all the fields of the form, also of those that are not
     /// shown now (disabled or hidden): what an answer may name (tests).
     pub names: Vec<String>,

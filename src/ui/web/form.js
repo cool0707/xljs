@@ -1,6 +1,6 @@
 "use strict";
 // Built-in form page (ui.form). The script sends "init" with the fields,
-// validates "submit"ted values and, with onSubmit, reports the run.
+// validates "submit"ted values and, with a button's onClick, reports the run.
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -16,8 +16,8 @@ let fields = [];
 let tabButtons = []; // one per tab; fields name their tab by index (-1 = above the tabs)
 let state = "input"; // input | busy (waiting for the script) | running | stopping
 let ran = false;
-let noSubmit = false;
-let extraButtons = []; // the form's buttons (beside the submit button), with the toggles and items of their menus
+let enter = -1; // the button Enter presses (the primary one), or -1
+let extraButtons = []; // the form's buttons, with the toggles and items of their menus
 let extraNodes = []; // what init put in the footer for them
 let toolButtons = []; // the toolbar's buttons (by index), busy until the script answers "toolDone"
 let pressed = null, spinTimer = 0; // the button whose press runs (it shows a spinner), and the timer that shows it
@@ -60,8 +60,32 @@ host.on((m) => {
     case "progress": progress(m); break;
     case "log": appendLog(m.lines, m.level); break;
     case "done": finishRun(m); break;
+    case "mark": markShot(m); break;
   }
 });
+
+/**
+ * (a picture for a manual, form.html?shot) The window's title, the tab of
+ * the fields, and red boxes around the fields the user changed and the
+ * button pressed (button: { kind: "button" | "tool" | "cancel", index }).
+ */
+function markShot(m) {
+  if (!shot.on) return;
+  shot.titleBar(m.title);
+  if (m.tab >= 0 && tabButtons[m.tab]) showTab(m.tab, false);
+  const targets = [];
+  for (const name of m.fields || []) {
+    const c = controls.get(name);
+    if (!c || c.hid) continue;
+    if (c.group && c.group.classList.contains("collapsed") && c.group.open) c.group.open();
+    targets.push(c.item ? [c.item] : [c.label, c.ctl].filter(Boolean));
+  }
+  const b = m.button || {};
+  const node = b.kind === "button" ? extraNodes[b.index]
+    : b.kind === "tool" ? toolButtons[b.index] : b.kind === "cancel" ? $("cancel") : null;
+  if (node) targets.push([node]);
+  shot.mark(targets);
+}
 
 function init(m) {
   texts = m.texts || {};
@@ -73,9 +97,7 @@ function init(m) {
     $("description").textContent = m.description;
     $("description").hidden = false;
   }
-  $("submit").replaceChildren(...withIcon(m.submitIcon, m.submit || texts.ok));
-  noSubmit = !!m.noSubmit;
-  $("submit").hidden = noSubmit;
+  enter = typeof m.enter === "number" ? m.enter : -1;
   for (const n of extraNodes) n.remove();
   extraButtons = [];
   menus.length = 0;
@@ -88,14 +110,9 @@ function init(m) {
     let node = b;
     if (menu && (menu.items.length || !menu.split)) node = menuButton(b, menu, variant, (j) => submit(k, j, b));
     else b.onclick = () => submit(k, undefined, b);
-    $("submit").before(node);
+    $("cancel").before(node);
     return node;
   });
-  // Without the submit button the last button is the main one (unless it has its own look).
-  if (noSubmit && extraNodes.length && ((m.buttonVariants || [])[extraNodes.length - 1] || "default") === "default") {
-    const last = extraNodes[extraNodes.length - 1];
-    for (const b of last.matches("button") ? [last] : last.querySelectorAll(":scope > button")) b.classList.add("primary");
-  }
   buildToolbar(m.tools || []);
   $("cancel").textContent = texts.cancel;
   $("open").textContent = texts.openFolder;
@@ -677,6 +694,9 @@ function flushCells() {
 const fill = (t, ...a) => String(t || "").replace(/\{(\d)\}/g, (_, i) => a[i]);
 
 /** The input of an editable cell (e: the column's { type, options, custom, min, max, step }). */
+/** The text typed in a cell (not the formatted one shown while it is not focused). */
+const typedText = (input) => (input._raw !== undefined ? input._raw : input.value);
+
 function cellInput(e, v) {
   if (e.type === "select" || e.type === "combobox") return cellCombo(e, v);
   let i;
@@ -831,6 +851,7 @@ function cellCombo(e, v) {
 function tableControl(f, id) {
   let cols = f.table.columns, rows = f.table.rows, select = f.table.select, edit = f.table.editable || null;
   let specWidths = f.table.widths || [], formats = f.table.formats || [], hits = f.table.hits || [];
+  let numFmts = f.table.numFmts || []; // per column: an Excel number format (the column's format), or null
   let order = [], sortCol = -1, sortDir = 1, boxes = [], cellInputs = [];
   let off = false; // disabled by the script
   const locked = () => state !== "input" || off;
@@ -854,7 +875,7 @@ function tableControl(f, id) {
   const shownText = el("span");
   const clear = el("button", { type: "button", className: "link", textContent: (texts.grid || {}).clearFilters || "" });
   const bar = el("div", { className: "ftable-status", hidden: true }, shownText, clear);
-  wrap.style.maxHeight = (32 + 29 * (f.rows || 8)) + "px";
+  wrap.style.maxHeight = (f.height || 32 + 29 * (f.rows || 8)) + "px";
 
   const gt = () => texts.grid || {};
   const kindOf = (c) => GridKit.kindOf(rows, c);
@@ -944,7 +965,7 @@ function tableControl(f, id) {
     wrap.append(probe);
     let w = 0;
     const texts = new Set([cols[k]]);
-    for (const r of rows) texts.add(r[k] === null || r[k] === undefined ? "" : String(r[k]));
+    for (const r of rows) texts.add(cellShown(k, r[k]).text);
     for (const t of texts) {
       probe.textContent = t;
       w = Math.max(w, probe.offsetWidth);
@@ -985,7 +1006,7 @@ function tableControl(f, id) {
   /** Sends the value of an editable cell; text inputs wait until typing pauses. */
   function changed(i, k, input, now) {
     const e = edit[k];
-    const v = e.type === "checkbox" ? input.checked : input.cellValue ? input.cellValue() : input.value;
+    const v = e.type === "checkbox" ? input.checked : input.cellValue ? input.cellValue() : typedText(input);
     rows[i][k] = e.type === "number" && v.trim() !== "" && isFinite(v) ? Number(v) : v;
     paintAll();
     const key = i + ":" + k;
@@ -1002,6 +1023,35 @@ function tableControl(f, id) {
       pendingCells.set(key, send);
       input._timer = setTimeout(send, 250);
     }
+  }
+
+  /** A cell as shown: { text, color } (with the column's number format when it applies to the value). */
+  function cellShown(k, v) {
+    const d = GridKit.display(numFmts[k], v, lang);
+    return d || { text: v === null || v === undefined ? "" : String(v), color: null };
+  }
+
+  /**
+   * A text or number cell with a number format shows the formatted value
+   * and, while focused, the value as it is (as in Excel). input._raw keeps
+   * the typed text while the formatted one is shown.
+   */
+  function formatInput(input, i, k) {
+    const show = () => {
+      input._raw = input.value;
+      const d = GridKit.display(numFmts[k], rows[i][k], lang);
+      input.closest("td").dataset.nfColor = (d && d.color) || "";
+      input.closest("td").style.color = (d && d.color) || "";
+      if (d) input.value = d.text;
+      else input._raw = undefined;
+    };
+    input.addEventListener("focus", () => {
+      if (input._raw !== undefined) input.value = input._raw;
+      input._raw = undefined;
+    });
+    // After the change event, which reads the typed text.
+    input.addEventListener("blur", show);
+    return show;
   }
 
   function render() {
@@ -1037,9 +1087,11 @@ function tableControl(f, id) {
           if (text) input.addEventListener("change", () => changed(i, k, input, true));
           cellInputs.push(input);
           td = el("td", { className: "edit " + edit[k].type }, input);
+          if (numFmts[k] && (edit[k].type === "text" || edit[k].type === "number")) formatInput(input, i, k)();
         } else {
-          const t = v === null ? "" : String(v);
+          const { text: t, color } = cellShown(k, v);
           td = el("td", { className: "cell" + (typeof v === "number" ? " num" : ""), textContent: t });
+          if (color) { td.dataset.nfColor = color; td.style.color = color; }
           if (t.length > 20) td.dataset.tip = t;
         }
         td.dataset.col = k;
@@ -1055,11 +1107,11 @@ function tableControl(f, id) {
 
   /** Applies the conditional formats to the cells shown. */
   function paintAll() {
-    if (!formats.length) return;
-    stats = GridKit.stats(formats, rows, cols.length);
+    if (!formats.length && !numFmts.some(Boolean)) return;
+    stats = formats.length ? GridKit.stats(formats, rows, cols.length) : null;
     body.querySelectorAll("tr[data-i]").forEach((tr) => {
       const i = Number(tr.dataset.i);
-      const fm = GridKit.rowFormats(formats, rows[i], hits[i], stats);
+      const fm = formats.length ? GridKit.rowFormats(formats, rows[i], hits[i], stats) : [null, new Map()];
       const on = selected.has(i);
       tr.querySelectorAll(":scope > td[data-col], :scope > td.fill").forEach((td) => GridKit.paint(td, fm[0], td.dataset.col ? fm[1].get(Number(td.dataset.col)) : null, on));
     });
@@ -1163,7 +1215,7 @@ function tableControl(f, id) {
       // The same columns keep how they are shown; others start again.
       const same = m.columns.length === cols.length && m.columns.every((c, k) => c === cols[k]);
       cols = m.columns; rows = m.rows; select = m.select; edit = m.editable || null;
-      specWidths = m.widths || []; formats = m.formats || []; hits = m.hits || [];
+      specWidths = m.widths || []; formats = m.formats || []; hits = m.hits || []; numFmts = m.numFmts || [];
       wrap.classList.toggle("editable", !!edit);
       selected.clear();
       errors.clear();
@@ -1363,7 +1415,6 @@ function setState(s) {
   state = s;
   const editing = s === "input";
   for (const c of controls.values()) for (const i of c.inputs) i.disabled = !editing || !!c.off;
-  $("submit").disabled = !editing;
   for (const b of extraButtons) b.disabled = !editing;
   if (!editing) closeMenus();
   if (editing) {
@@ -1376,8 +1427,7 @@ function setState(s) {
 }
 
 /**
- * Sends the values for the submit button or, with k, the form's k-th
- * button (item: the item of its menu). The button pressed (b) shows a
+ * Sends the values for the form's k-th button (item: the item of its menu). The button pressed (b) shows a
  * spinner until the form takes input again, unless that is right away.
  */
 function submit(k, item, b) {
@@ -1385,11 +1435,10 @@ function submit(k, item, b) {
   flushCells();
   closeMenus();
   setState("busy");
-  pressed = b || (k === undefined ? $("submit") : null);
+  pressed = b || null;
   clearTimeout(spinTimer);
   spinTimer = setTimeout(() => { if (pressed) pressed.classList.add("loading"); }, 150);
-  const m = { type: "submit", values: values(), seq };
-  if (k !== undefined) m.button = k;
+  const m = { type: "submit", values: values(), seq, button: k };
   if (item !== undefined) m.item = item;
   host.send(m);
 }
@@ -1510,9 +1559,11 @@ function closeMenus() {
 const menuOpen = () => menus.some((x) => !x.menu.hidden);
 document.addEventListener("mousedown", (e) => { if (!e.target.closest(".menu-wrap")) closeMenus(); });
 
-// Enter submits (not when the submit button is hidden).
-$("form").addEventListener("submit", (e) => { e.preventDefault(); if (!noSubmit) submit(undefined, undefined, $("submit")); });
-$("submit").onclick = () => submit();
+/** The button itself of what init put in the footer for a button (a split button is wrapped). */
+const primaryOf = (node) => (node.matches("button") ? node : node.querySelector(":scope > button"));
+
+// Enter presses the primary button (none: nothing).
+$("form").addEventListener("submit", (e) => { e.preventDefault(); if (enter >= 0 && extraNodes[enter]) submit(enter, undefined, primaryOf(extraNodes[enter])); });
 $("cancel").onclick = cancel;
 $("open").onclick = () => host.send({ type: "open" });
 document.addEventListener("keydown", (e) => {
@@ -1543,7 +1594,7 @@ function cancel() {
 function startRun() {
   showErrors({}, "");
   ran = true;
-  $("run").hidden = false;
+  showRun(true);
   $("open").hidden = true;
   $("status").textContent = texts.running;
   $("status").className = "status";
@@ -1557,7 +1608,18 @@ function startRun() {
   $("cancel").focus();
 }
 
+/**
+ * Shows the run's box: its progress (once there is some, or a run) and
+ * its log. A field's onChange or a toolbar button may write before any run.
+ */
+function showRun(withProgress) {
+  $("run").hidden = false;
+  if (withProgress) $("run-head").hidden = $("run-progress").hidden = false;
+  else if (!ran) $("run-head").hidden = $("run-progress").hidden = true;
+}
+
 function progress(m) {
+  showRun(true);
   const bar = $("run-progress");
   if (m.total > 0) {
     bar.max = m.total;
@@ -1571,6 +1633,7 @@ function progress(m) {
 }
 
 function appendLog(lines, level) {
+  showRun(false);
   const log = $("log");
   log.hidden = false;
   const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;

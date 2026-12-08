@@ -6,90 +6,39 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Cursor;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use umya_spreadsheet::drawingml::EMU_PT;
+use umya_spreadsheet::drawingml::anchor::Anchor;
 use umya_spreadsheet::structs::EnumTrait;
 use umya_spreadsheet::structs::drawing::Theme;
 use umya_spreadsheet::{Cell, CellRawValue, Color, Style, Worksheet};
 
-use super::xlsx::{Book, format_code, from_serial, style_is_date};
-use super::xlsx_chart::{Anchor, parse, resolve};
+use super::xlsx::{Book, format_code, style_is_date};
 use super::xlsx_table::{Overlay, Side};
 use crate::{Result, err};
 
-/// EMU per point.
-const EMU_PT: f64 = 12700.0;
 const PT_MM: f64 = 72.0 / 25.4;
 
-/// What the page setup of a sheet says that umya-spreadsheet does not keep
-/// (or keeps without telling a missing attribute from 0).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RawPrint {
-    /// fitToWidth / fitToHeight as written (absent = 1, 0 = automatic).
-    pub fit_width: Option<u32>,
-    pub fit_height: Option<u32>,
-    /// pageOrder="overThenDown".
-    pub over_then_down: bool,
-    /// printOptions gridLines.
-    pub grid_lines: bool,
-    /// The sheet is hidden (state="hidden" / "veryHidden" in workbook.xml).
-    pub hidden: bool,
-    /// pageSetup blackAndWhite: printed without colors.
-    pub black_and_white: bool,
-}
-
-/// Reads the page setup of every sheet of an xlsx file (see RawPrint).
-pub fn collect_raw(data: &[u8]) -> HashMap<String, RawPrint> {
-    let mut out = HashMap::new();
-    for_each_sheet(data, |s, name, xml| {
-        let mut r = raw_print(xml);
-        r.hidden = matches!(s.attr("state"), Some("hidden" | "veryHidden"));
-        out.insert(name.to_string(), r);
-    });
-    out
-}
-
-/// Calls f with the `<sheet>` element of workbook.xml, the name and the XML
-/// of every worksheet of an xlsx file.
-pub(super) fn for_each_sheet(data: &[u8], mut f: impl FnMut(&super::xlsx_chart::Node, &str, &[u8])) {
-    let Ok(mut zr) = zip::ZipArchive::new(Cursor::new(data)) else { return };
-    let mut read = |name: &str| crate::zippart::read(&mut zr, name);
-    let Some(wb) = read("xl/workbook.xml").and_then(|b| parse(&b)) else { return };
-    let rels: HashMap<String, String> = read("xl/_rels/workbook.xml.rels")
-        .and_then(|b| parse(&b))
-        .map(|r| r.all("Relationship").filter_map(|x| Some((x.attr("Id")?.to_string(), resolve("xl", x.attr("Target")?)))).collect())
-        .unwrap_or_default();
-    let Some(sheets) = wb.child("sheets") else { return };
-    for s in sheets.all("sheet") {
-        let (Some(name), Some(id)) = (s.attr("name"), s.attr("id")) else { continue };
-        let Some(part) = rels.get(id) else { continue };
-        let Some(xml) = read(part) else { continue };
-        f(s, name, &xml);
-    }
-}
-
-/// The page setup of a sheet's XML. Only the elements before sheetData and
-/// after it matter, so the cells are skipped with a plain search.
-fn raw_print(xml: &[u8]) -> RawPrint {
-    let s = String::from_utf8_lossy(xml);
-    let attr = |tag: &str, name: &str| -> Option<String> {
-        let i = s.find(&format!("<{tag} "))?;
-        let rest = &s[i..];
-        let end = rest.find('>')?;
-        let el = &rest[..end];
-        let k = el.find(&format!(" {name}=\""))? + name.len() + 3;
-        Some(el[k..].split('"').next()?.to_string())
+/// The height (points) of the rows of a sheet without a height of their
+/// own. Excel sizes rows by the Normal font unless the sheet says otherwise
+/// (customHeight); new workbooks of umya-spreadsheet say 13.5 whatever the font.
+pub(crate) fn default_row_height(font: &(String, f64), fmt: &umya_spreadsheet::structs::SheetFormatProperties) -> f64 {
+    let by_font = if font.0.contains("游") || font.0.starts_with("Yu Gothic") {
+        Some(18.75 / 11.0)
+    } else if font.0.starts_with("ＭＳ") || font.0.starts_with("MS ") {
+        Some(13.5 / 11.0)
+    } else if font.0 == "Calibri" {
+        Some(15.0 / 11.0)
+    } else {
+        None
     };
-    let on = |v: Option<String>| matches!(v.as_deref(), Some("1" | "true"));
-    RawPrint {
-        fit_width: attr("pageSetup", "fitToWidth").and_then(|v| v.parse().ok()),
-        fit_height: attr("pageSetup", "fitToHeight").and_then(|v| v.parse().ok()),
-        over_then_down: attr("pageSetup", "pageOrder").as_deref() == Some("overThenDown"),
-        grid_lines: on(attr("printOptions", "gridLines")),
-        hidden: false,
-        black_and_white: on(attr("pageSetup", "blackAndWhite")),
+    match by_font {
+        Some(k) if !fmt.custom_height() => ((font.1 * k) / 0.75).round() * 0.75,
+        _ if fmt.default_row_height() > 0.0 => fmt.default_row_height(),
+        Some(k) => ((font.1 * k) / 0.75).round() * 0.75,
+        None => ((font.1 * 15.0 / 11.0) / 0.75).round() * 0.75,
     }
 }
 
@@ -136,9 +85,37 @@ pub struct PrintOptions {
     /// size per character (negative letter-spacing), for text that prints
     /// wider than Excel shows it on screen. None or 0 = as the font is.
     pub condense: Option<f64>,
+    /// Swap the left and right margins of the even pages (for printing on
+    /// both sides; the first page is a right-hand page). The pages are
+    /// counted as printed: the pages chosen in order, and on a printer
+    /// anew at each change of paper (a job of its own).
+    pub mirror_margins: Option<bool>,
+    /// Printing on both sides ("long" / "short" edge; book.print's duplex):
+    /// without mirror_margins, the margins are swapped when the paper turns
+    /// over a left or right edge of the pages (long edge of portrait pages,
+    /// short edge of landscape ones).
+    pub duplex: Option<String>,
+    /// The pages to print ("1,3,5-7", "8-"; 1-based, counted over all the
+    /// sheets). The others are left out of the HTML; the pages kept keep
+    /// their numbers (&P), and their sides (the even pages' margins) go by
+    /// their order in the pages printed. Lays the
+    /// pages out as for a printer (printer_layout).
+    pub pages: Option<String>,
+    /// For a printer (Ui::print_pdf with a printer): the pages have no
+    /// margins of their own; the sections are the whole paper with the
+    /// margins as padding and the header and footer inside (a printer's
+    /// settings may override the @page margins).
+    pub printer_layout: bool,
     /// Only work out how the pages are cut (PrintOut::sheets); no HTML.
     #[serde(skip)]
     pub layout_only: bool,
+}
+
+impl PrintOptions {
+    /// The pages are laid out as for a printer (printer_layout, or pages chosen).
+    fn printer(&self) -> bool {
+        self.printer_layout || self.pages.as_deref().is_some_and(|p| !p.trim().is_empty())
+    }
 }
 
 /// How the pages of a print area are cut.
@@ -179,8 +156,22 @@ pub struct PrintOut {
     /// The charts that `<div class="xljs-print-chart" data-chart="i">`
     /// stands for (several divs may show the same chart, cut by pages).
     pub charts: Vec<ChartRef>,
+    /// The pages printed (those chosen, PrintOptions::pages).
     pub pages: usize,
+    /// All the pages of the sheets.
+    pub total: usize,
     pub sheets: Vec<SheetPages>,
+    /// The paper of the printed sheets in order (mm, as oriented) and how
+    /// many pages each prints.
+    pub papers: Vec<SheetPaper>,
+}
+
+/// The paper of a printed sheet (PrintOut::papers).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SheetPaper {
+    pub width: f64,
+    pub height: f64,
+    pub pages: usize,
 }
 
 /// The size of a paper in millimeters (portrait) by Excel's paperSize code
@@ -526,6 +517,10 @@ struct Setup {
     grid: bool,
     center_h: bool,
     center_v: bool,
+    /// The even pages have the left and right margins swapped.
+    mirror: bool,
+    /// PrintOptions::printer_layout.
+    printer: bool,
 }
 
 struct Sheet<'a> {
@@ -567,23 +562,7 @@ impl<'a> Sheet<'a> {
             let base = if fmt.base_column_width() > 0 { fmt.base_column_width() as f64 } else { 8.0 };
             ((base * mdw + 5.0) / 8.0).ceil() * 8.0
         } * 0.75;
-        // Excel sizes rows by the Normal font unless the sheet says otherwise
-        // (customHeight); new workbooks of umya-spreadsheet say 13.5 whatever the font.
-        let by_font = if font.0.contains("游") || font.0.starts_with("Yu Gothic") {
-            Some(18.75 / 11.0)
-        } else if font.0.starts_with("ＭＳ") || font.0.starts_with("MS ") {
-            Some(13.5 / 11.0)
-        } else if font.0 == "Calibri" {
-            Some(15.0 / 11.0)
-        } else {
-            None
-        };
-        let default_h = match by_font {
-            Some(k) if !fmt.custom_height() => ((font.1 * k) / 0.75).round() * 0.75,
-            _ if fmt.default_row_height() > 0.0 => fmt.default_row_height(),
-            Some(k) => ((font.1 * k) / 0.75).round() * 0.75,
-            None => ((font.1 * 15.0 / 11.0) / 0.75).round() * 0.75,
-        };
+        let default_h = default_row_height(&font, fmt);
         let mut col_w = HashMap::new();
         for c in ws.column_dimensions() {
             let w = if c.hidden() { 0.0 } else { px(c.width()) * 0.75 };
@@ -647,7 +626,7 @@ impl<'a> Sheet<'a> {
             y_cache: Default::default(),
             font,
             table: super::xlsx_table::overlays(ws, &b.table_styles),
-            mono: b.print.get(name).is_some_and(|p| p.black_and_white),
+            mono: ws.page_setup().black_and_white(),
             images,
             cond,
         })
@@ -703,12 +682,7 @@ impl<'a> Sheet<'a> {
                 }
                 None => (format_code(nf), style_is_date(nf)),
             };
-            if date
-                && let Some(t) = from_serial(f, self.b.date1904)
-            {
-                return Val::Num(f, super::numfmt::format_date(t, &code));
-            }
-            Val::Num(f, super::numfmt::format_number(f, &code))
+            Val::Num(f, super::numfmt::format_serial(f, &code, date, self.b.date1904))
         };
         match c.raw_value() {
             CellRawValue::Empty => {
@@ -1206,20 +1180,28 @@ body{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-variant-emoj
 @media screen{
 body{background:#e6e6e6;padding:12px 0}
 .xljs-page{width:var(--pw);height:var(--ph);padding:var(--m);margin:0 auto 12px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.xljs-page[data-even]{padding:var(--mm,var(--m))}
 }
+"#;
+
+/// The pages for a printer (PrintOptions::printer_layout): each section is
+/// the whole paper with the margins as padding (the even pages' swapped,
+/// --mm), and the header and footer are boxes in it.
+const PRINTER_CSS: &str = r#"body.xljs-printer{counter-reset:xljs-page}
+.xljs-printer .xljs-page{counter-increment:xljs-page}
+@media print{
+.xljs-printer .xljs-page{width:var(--pw);height:calc(var(--ph) - 1pt);padding:var(--m)}
+.xljs-printer .xljs-page[data-even]{padding:var(--mm,var(--m))}
+}
+.xljs-hf{position:absolute;left:var(--hl);right:var(--hr);white-space:pre;line-height:normal}
+.xljs-page[data-even]>.xljs-hf{left:var(--hl2,var(--hl));right:var(--hr2,var(--hr))}
+.xljs-hf-t{top:var(--ht)}
+.xljs-hf-b{bottom:calc(var(--hb) - 1pt)}
 "#;
 
 /// Lays out the sheets of a workbook (see PrintOut).
 pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
-    let names: Vec<String> = if o.sheets.is_empty() {
-        b.wb.sheet_collection()
-            .iter()
-            .map(|s| s.name().to_string())
-            .filter(|name| !b.print.get(name).is_some_and(|p| p.hidden))
-            .collect()
-    } else {
-        o.sheets.clone()
-    };
+    let names = print_names(b, o);
     let now = {
         let t = chrono::Local::now();
         (t.format("%Y/%m/%d").to_string(), t.format("%H:%M").to_string())
@@ -1233,13 +1215,16 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
     let mut charts = Vec::new();
     let mut pages = 0;
     let mut sheets = Vec::new();
+    let mut papers = Vec::new();
     let ids = std::cell::Cell::new(0);
+    // Where each sheet's pages start in body (papers' order).
+    let mut starts = Vec::new();
     for (si, name) in names.iter().enumerate() {
         let mut sh = Sheet::new(b, name)?;
         if let Some(v) = o.black_and_white {
             sh.mono = v;
         }
-        let setup = setup_of(&sh, b.print.get(name), o)?;
+        let setup = setup_of(&sh, o)?;
         // The drawing's objects as (anchor, opening tag, content), later ones on top.
         let mut objects: Vec<(Anchor, String, String)> = Vec::new();
         match super::xlsx_shape::sheet_drawing(b, name, &ids, &|an| sh.anchor_rect(an).map(|r| (r.2, r.3))) {
@@ -1283,10 +1268,12 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
             continue;
         }
         let page_name = format!("s{si}");
-        page_css.push_str(&page_rule(&page_name, &sh, &setup, &file, &dir, &now));
+        starts.push(body.len());
+        let (rule, hf_html) = page_rule(&page_name, &sh, &setup, &file, &dir, &now);
+        page_css.push_str(&rule);
         let mut info = SheetPages { sheet: name.clone(), pages: 0, across: 0, down: 0, scale: 100.0, areas: Vec::new() };
         for area in areas {
-            let (a, scale) = sheet_pages(&sh, &setup, area, &objects, &page_name, &mut classes, o.skip_blank_pages, if o.layout_only { None } else { Some(&mut body) });
+            let (a, scale) = sheet_pages(&sh, &setup, area, &objects, &page_name, &hf_html, &mut classes, o.skip_blank_pages, if o.layout_only { None } else { Some(&mut body) });
             pages += a.pages;
             info.pages += a.pages;
             info.across = info.across.max(a.across);
@@ -1296,25 +1283,239 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
             }
             info.areas.push(a);
         }
+        let mm = |v: f64| (v / PT_MM * 10.0).round() / 10.0;
+        papers.push(SheetPaper { width: mm(setup.paper.0), height: mm(setup.paper.1), pages: info.pages });
         sheets.push(info);
     }
     if o.layout_only {
-        return Ok(PrintOut { html: String::new(), charts, pages, sheets });
+        return Ok(PrintOut { html: String::new(), charts, pages, total: pages, sheets, papers });
     }
     if pages == 0 {
         return Err(err!("pdf.empty"));
     }
+    // The even pages (and the pages chosen), sheet by sheet.
+    let chosen = match o.pages.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(spec) => Some(page_selection(spec, pages)?),
+        None => None,
+    };
+    let total = pages;
+    let mut kept = String::with_capacity(body.len());
+    let mut number = 0;
+    // The side of the paper a page is printed on goes by the pages printed
+    // before it (not by its number): printing pages 2, 4 and 6 on both sides
+    // puts 2 and 6 on the front. On a printer each run of the same paper is
+    // a job of its own (book.print), which starts on a front.
+    let mut side = 0;
+    let mut last_paper: Option<(f64, f64)> = None;
+    pages = 0;
+    for (i, &start) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(body.len());
+        let paper = (papers[i].width, papers[i].height);
+        if o.printer_layout && last_paper.is_some_and(|p| p != paper) {
+            side = 0;
+        }
+        let n = mark_pages(&body[start..end], &mut number, &mut side, chosen.as_deref(), o.printer(), &mut kept);
+        if n > 0 {
+            last_paper = Some(paper);
+        }
+        papers[i].pages = n;
+        pages += n;
+    }
+    body = kept;
     let title = if o.title.is_empty() { file.clone() } else { o.title.clone() };
     let lang = if crate::i18n::lang() == "ja" { "ja" } else { "en" };
     let condense = condense_css(o.condense);
+    let (page_css, body_class) = if o.printer() {
+        // The number of pages is known now (headers and footers with &N).
+        (format!("{PRINTER_CSS}{}", page_css.replace("counter(pages)", &format!("\"{total}\""))), "xljs-print xljs-printer")
+    } else {
+        (page_css, "xljs-print")
+    };
     let mut html = String::with_capacity(body.len() + 4096);
     let _ = write!(
         html,
-        "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n{BASE_CSS}{page_css}{}{condense}</style>\n</head>\n<body class=\"xljs-print\">\n{body}</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n{BASE_CSS}{page_css}{}{condense}</style>\n</head>\n<body class=\"{body_class}\">\n{body}</body>\n</html>\n",
         esc(&title),
         classes.css
     );
-    Ok(PrintOut { html, charts, pages, sheets })
+    Ok(PrintOut { html, charts, pages, total, sheets, papers })
+}
+
+const PAGE_START: &str = "<section class=\"xljs-page\" style=\"";
+
+/// Copies the pages (sections) of html to out: with chosen (1-based page i
+/// at chosen[i - 1]) only those chosen (number counts all the pages and goes
+/// on); for a printer they keep their numbers (counter-set). The pages
+/// copied are counted on from side (which goes on) and the even ones, the
+/// backs of the paper, marked (data-even). Returns the number of pages copied.
+fn mark_pages(html: &str, number: &mut usize, side: &mut usize, chosen: Option<&[bool]>, printer: bool, out: &mut String) -> usize {
+    let mut n = 0;
+    let mut rest = html;
+    while let Some(at) = rest.find(PAGE_START) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + PAGE_START.len()..];
+        let end = match after.find("</section>\n") {
+            Some(e) => e + "</section>\n".len(),
+            None => after.len(),
+        };
+        *number += 1;
+        if chosen.is_none_or(|c| c.get(*number - 1).copied().unwrap_or(false)) {
+            n += 1;
+            *side += 1;
+            out.push_str(if *side % 2 == 0 { "<section class=\"xljs-page\" data-even style=\"" } else { PAGE_START });
+            if chosen.is_some() && printer {
+                let _ = write!(out, "counter-set:xljs-page {};", *number);
+            }
+            out.push_str(&after[..end]);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    n
+}
+
+/// The pages of spec ("1,3,5-7", "8-", "-3"; full-width digits and
+/// separators too) out of total: chosen[i - 1] for page i. Pages past the
+/// last are ignored; none chosen is an error.
+pub fn page_selection(spec: &str, total: usize) -> Result<Vec<bool>> {
+    let norm: String = spec
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+            '，' | '、' | ';' | '；' => ',',
+            '－' | '−' | '‐' | '–' | '—' | '～' | '〜' | '~' | 'ー' => '-',
+            _ => c,
+        })
+        .collect();
+    let bad = || err!("print.badPages", spec);
+    let num = |s: &str| -> Result<Option<usize>> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(None);
+        }
+        match s.parse::<usize>() {
+            Ok(v) if v > 0 => Ok(Some(v)),
+            _ => Err(bad()),
+        }
+    };
+    let mut chosen = vec![false; total];
+    let mut any = false;
+    for part in norm.split(',') {
+        if part.trim().is_empty() {
+            continue;
+        }
+        any = true;
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => {
+                let (a, b) = (num(a)?, num(b)?);
+                if a.is_none() && b.is_none() {
+                    return Err(bad());
+                }
+                (a.unwrap_or(1), b.unwrap_or(usize::MAX))
+            }
+            None => {
+                let v = num(part)?.ok_or_else(bad)?;
+                (v, v)
+            }
+        };
+        if a > b {
+            return Err(bad());
+        }
+        for i in a..=b.min(total) {
+            chosen[i - 1] = true;
+        }
+    }
+    if !any {
+        return Err(bad());
+    }
+    if !chosen.contains(&true) {
+        return Err(err!("print.noPages", spec, total));
+    }
+    Ok(chosen)
+}
+
+/// The sheets that o prints: o.sheets, or every visible sheet.
+fn print_names(b: &Book, o: &PrintOptions) -> Vec<String> {
+    if o.sheets.is_empty() {
+        b.wb.sheet_collection()
+            .iter()
+            .filter(|s| matches!(s.state(), umya_spreadsheet::structs::SheetStateValues::Visible))
+            .map(|s| s.name().to_string())
+            .collect()
+    } else {
+        o.sheets.clone()
+    }
+}
+
+/// The page setup a sheet prints with, the options applied (the starting
+/// values of the print preview's settings).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetSetup {
+    pub sheet: String,
+    /// The paper's name as PrintOptions::paper takes it; None for a paper
+    /// without one ("A4" when the sheet says nothing).
+    pub paper: Option<String>,
+    pub landscape: bool,
+    /// The scale in percent; None when the sheet is fitted to pages.
+    pub scale: Option<f64>,
+    /// "Fit to" pages wide / tall (0 = automatic); None with a scale.
+    pub fit_to_width: Option<u32>,
+    pub fit_to_height: Option<u32>,
+    /// Top, right, bottom, left in millimeters.
+    pub margin: [f64; 4],
+    pub grid_lines: bool,
+    pub black_and_white: bool,
+    pub center_horizontally: bool,
+}
+
+/// The name of a paperSize code (paper_code's inverse).
+pub fn paper_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0 | 9 => "A4",
+        1 => "Letter",
+        3 => "Tabloid",
+        4 => "Ledger",
+        5 => "Legal",
+        6 => "Statement",
+        7 => "Executive",
+        8 => "A3",
+        11 => "A5",
+        12 => "B4",
+        13 => "B5",
+        14 => "Folio",
+        43 => "Postcard",
+        66 => "A2",
+        70 => "A6",
+        _ => return None,
+    })
+}
+
+/// The page setup of each sheet that o prints (see SheetSetup).
+pub fn print_setup(b: &Book, o: &PrintOptions) -> Result<Vec<SheetSetup>> {
+    let mut out = Vec::new();
+    for name in print_names(b, o) {
+        let sh = Sheet::new(b, &name)?;
+        let s = setup_of(&sh, o)?;
+        let paper = match &o.paper {
+            Some(p) => paper_code(p).and_then(paper_name),
+            None => paper_name(sh.ws.page_setup().paper_size()),
+        };
+        let mm = |v: f64| (v / PT_MM * 10.0).round() / 10.0;
+        out.push(SheetSetup {
+            sheet: name.clone(),
+            paper: paper.map(str::to_string),
+            landscape: s.paper.0 > s.paper.1,
+            scale: s.scale.map(|v| (v * 100.0).round()),
+            fit_to_width: s.fit.map(|f| f.0),
+            fit_to_height: s.fit.map(|f| f.1),
+            margin: s.margins.map(mm),
+            grid_lines: s.grid,
+            black_and_white: o.black_and_white.unwrap_or(sh.mono),
+            center_horizontally: s.center_h,
+        });
+    }
+    Ok(out)
 }
 
 /// The rule that tightens the text (PrintOptions::condense). The em of
@@ -1332,7 +1533,7 @@ fn condense_css(c: Option<f64>) -> String {
     }
 }
 
-fn setup_of(sh: &Sheet, raw: Option<&RawPrint>, o: &PrintOptions) -> Result<Setup> {
+fn setup_of(sh: &Sheet, o: &PrintOptions) -> Result<Setup> {
     let ps = sh.ws.page_setup();
     let code = match &o.paper {
         Some(p) => paper_code(p).ok_or_else(|| err!("pdf.badPaper", p))?,
@@ -1358,13 +1559,14 @@ fn setup_of(sh: &Sheet, raw: Option<&RawPrint>, o: &PrintOptions) -> Result<Setu
             }
         }
     }
-    let raw = raw.cloned().unwrap_or_default();
     let (scale, fit) = if o.fit_to_width.is_some() || o.fit_to_height.is_some() {
         (None, Some((o.fit_to_width.unwrap_or(0), o.fit_to_height.unwrap_or(0))))
     } else if let Some(s) = o.scale {
         (Some((s / 100.0).clamp(0.1, 4.0)), None)
     } else if ps.fit_to_page() {
-        (None, Some((raw.fit_width.unwrap_or(1), raw.fit_height.unwrap_or(1))))
+        // fitToWidth / fitToHeight absent = 1, 0 = automatic.
+        let fit = |has: bool, v: u32| if has { v } else { 1 };
+        (None, Some((fit(ps.has_fit_to_width(), ps.fit_to_width()), fit(ps.has_fit_to_height(), ps.fit_to_height()))))
     } else {
         let s = ps.scale();
         (Some(if s == 0 { 1.0 } else { (s as f64 / 100.0).clamp(0.1, 4.0) }), None)
@@ -1378,16 +1580,27 @@ fn setup_of(sh: &Sheet, raw: Option<&RawPrint>, o: &PrintOptions) -> Result<Setu
         scale: if fit.is_some() { None } else { scale.or(Some(1.0)) },
         fit,
         zoom: o.zoom.map(|z| (z / 100.0).clamp(0.1, 4.0)).unwrap_or(1.0),
-        over_then_down: raw.over_then_down,
-        grid: o.grid_lines.unwrap_or(raw.grid_lines),
+        over_then_down: ps.page_order() == "overThenDown",
+        grid: o.grid_lines.unwrap_or(sh.ws.print_options().grid_lines()),
         center_h: o.center_horizontally.unwrap_or(sh.ws.print_options().horizontal_centered()),
         center_v: sh.ws.print_options().vertical_centered(),
+        mirror: o.mirror_margins.unwrap_or(match o.duplex.as_deref() {
+            Some("long") => !landscape,
+            Some("short") => landscape,
+            _ => false,
+        }),
+        printer: o.printer(),
     })
 }
 
-/// The @page rule of a sheet: size, margins, header and footer.
-fn page_rule(name: &str, sh: &Sheet, s: &Setup, file: &str, dir: &str, now: &(String, String)) -> String {
+/// The @page rule of a sheet: size, margins, header and footer. For a
+/// printer (Setup::printer) the page has no margins and the header and
+/// footer are boxes in each section: (CSS, the boxes' HTML).
+fn page_rule(name: &str, sh: &Sheet, s: &Setup, file: &str, dir: &str, now: &(String, String)) -> (String, String) {
     let [t, r, bt, l] = s.margins;
+    if s.printer {
+        return printer_rule(name, sh, s, file, dir, now);
+    }
     let mut css = format!("@page {name}{{size:{}pt {}pt;margin:{}pt {}pt {}pt {}pt;", n(s.paper.0), n(s.paper.1), n(t), n(r), n(bt), n(l));
     let hf = sh.ws.header_footer();
     let font = format!("font-family:{};font-size:{}pt;", font_family(&sh.font.0), n(sh.font.1));
@@ -1410,13 +1623,49 @@ fn page_rule(name: &str, sh: &Sheet, s: &Setup, file: &str, dir: &str, now: &(St
         }
     }
     css.push_str("}\n");
-    css
+    // The even pages are left-hand pages (the document starts on the right).
+    if s.mirror && r != l {
+        let _ = writeln!(css, "@page {name}:left{{margin-left:{}pt;margin-right:{}pt}}", n(r), n(l));
+    }
+    (css, String::new())
+}
+
+/// page_rule for a printer: the paper without margins, and the header and
+/// footer as boxes (`.xljs-hf`) placed by the section's --hl --hr --ht --hb
+/// (PRINTER_CSS). Page numbers count the sections (counter xljs-page);
+/// counter(pages) is replaced by the number of pages at the end.
+fn printer_rule(name: &str, sh: &Sheet, s: &Setup, file: &str, dir: &str, now: &(String, String)) -> (String, String) {
+    let mut css = format!("@page {name}{{size:{}pt {}pt;margin:0}}\n", n(s.paper.0), n(s.paper.1));
+    let mut html = String::new();
+    let hf = sh.ws.header_footer();
+    let font = format!("font-family:{};font-size:{}pt;", font_family(&sh.font.0), n(sh.font.1));
+    for (text, top) in [(hf.odd_header().value(), true), (hf.odd_footer().value(), false)] {
+        if text.is_empty() {
+            continue;
+        }
+        for (i, sec) in hf_sections(text).iter().enumerate() {
+            if sec.is_empty() {
+                continue;
+            }
+            let (content, extra) = hf_content(sec, &sh.name, file, dir, now);
+            if content.is_empty() {
+                continue;
+            }
+            let pos = ["left", "center", "right"][i];
+            let edge = if top { "t" } else { "b" };
+            let class = format!("{name}-{edge}{i}");
+            let content = content.replace("counter(page)", "counter(xljs-page)");
+            let _ = writeln!(css, ".xljs-hf.{class}::before{{content:{content};text-align:{pos};{font}{extra}}}");
+            let _ = write!(html, "<div class=\"xljs-hf xljs-hf-{edge} {class}\" style=\"text-align:{pos}\"></div>");
+        }
+    }
+    (css, html)
 }
 
 /// Writes the pages of one area of a sheet (only works them out when out is
 /// None); returns how they are cut and the scale.
 #[allow(clippy::too_many_arguments)]
-fn sheet_pages(sh: &Sheet, s: &Setup, area: Area, objects: &[(Anchor, String, String)], page: &str, classes: &mut Classes, skip_blank: u8, out: Option<&mut String>) -> (AreaPages, f64) {
+fn sheet_pages(sh: &Sheet, s: &Setup, area: Area, objects: &[(Anchor, String, String)], page: &str, hf: &str, classes: &mut Classes, skip_blank: u8, out: Option<&mut String>) -> (AreaPages, f64) {
     let (c1, r1, c2, r2) = area;
     let (title_rows, title_cols) = sh.titles();
     let sum = |a: u32, b: u32, f: &dyn Fn(u32) -> f64| (a..=b).map(f).sum::<f64>();
@@ -1467,8 +1716,17 @@ fn sheet_pages(sh: &Sheet, s: &Setup, area: Area, objects: &[(Anchor, String, St
     };
     let Some(out) = out else { return (cut, scale) };
     let [mt, mr, mb, ml] = s.margins;
+    // On screen the even pages take --mm (BASE_CSS).
+    let mut mirror = if s.mirror { format!(";--mm:{}pt {}pt {}pt {}pt", n(mt), n(ml), n(mb), n(mr)) } else { String::new() };
+    if s.printer {
+        // Where the header and footer go (PRINTER_CSS).
+        let _ = write!(mirror, ";--hl:{}pt;--hr:{}pt;--ht:{}pt;--hb:{}pt", n(ml), n(mr), n(s.header), n(s.footer));
+        if s.mirror {
+            let _ = write!(mirror, ";--hl2:{}pt;--hr2:{}pt", n(mr), n(ml));
+        }
+    }
     let style = format!(
-        "page:{page};--w:{}pt;--h:{}pt;--pw:{}pt;--ph:{}pt;--m:{}pt {}pt {}pt {}pt;align-items:{};justify-content:{}",
+        "page:{page};--w:{}pt;--h:{}pt;--pw:{}pt;--ph:{}pt;--m:{}pt {}pt {}pt {}pt;align-items:{};justify-content:{}{mirror}",
         n(avail_w),
         n(avail_h - 1.0),
         n(s.paper.0),
@@ -1521,7 +1779,9 @@ fn sheet_pages(sh: &Sheet, s: &Setup, area: Area, objects: &[(Anchor, String, St
         if !objs.is_empty() {
             let _ = write!(out, "<div class=\"xljs-objs\" style=\"left:{}pt;top:{}pt;width:{}pt;height:{}pt\">{objs}</div>", n(body_x), n(body_y), n(bw), n(bh));
         }
-        out.push_str("</div>\n</section>\n");
+        out.push_str("</div>\n");
+        out.push_str(hf);
+        out.push_str("</section>\n");
     }
     (cut, scale)
 }
@@ -1565,7 +1825,7 @@ fn blank_page(sh: &Sheet, cs: Seg, rs: Seg, objects: &[(Anchor, String, String)]
             if values_only {
                 continue;
             }
-            let st = sh.cells.get(&(c, r)).map(|x| x.style()).or_else(|| sh.ws.row_dimension(r).map(|x| x.style()));
+            let st = sh.cells.get(&(c, r)).map(|x| x.style()).or_else(|| super::xlsx_style::line_style(sh.ws, c, r));
             if let Some(st) = st {
                 if sh.fill(st).is_some() {
                     return false;
@@ -1985,7 +2245,7 @@ fn page_table(sh: &Sheet, cols: &[u32], rows: &[u32], grid: bool, classes: &mut 
                 }
                 None => (c, r, 1, 1),
             };
-            let st = st_of(vc, vr).or_else(|| sh.ws.row_dimension(r).map(|x| x.style())).unwrap_or(&default_style);
+            let st = st_of(vc, vr).or_else(|| super::xlsx_style::line_style(sh.ws, vc, vr)).unwrap_or(&default_style);
             let val = sh.val(vc, vr);
             let cf = sh.cond.get(&(vc, vr));
             let css = cell_css(sh, st, &val, sh.table.get(&(vc, vr)), cf);
@@ -2306,12 +2566,104 @@ mod tests {
     }
 
     #[test]
-    fn raw_page_setup() {
-        let xml = br#"<worksheet><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetData><row r="1"/></sheetData><printOptions gridLines="1"/><pageSetup paperSize="9" orientation="landscape" fitToHeight="0" pageOrder="overThenDown"/></worksheet>"#;
-        let r = raw_print(xml);
-        assert_eq!(r.fit_width, None);
-        assert_eq!(r.fit_height, Some(0));
-        assert!(r.over_then_down && r.grid_lines);
+    fn printer_layout() {
+        let _l = crate::testutil::lock_lang("ja");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/xlsx/print.xlsx");
+        let b = super::super::xlsx::open_bytes(&std::fs::read(path).unwrap(), path.into()).unwrap();
+        let o = PrintOptions { printer_layout: true, mirror_margins: Some(true), ..Default::default() };
+        let out = workbook_html(&b, &o).unwrap();
+        if let Ok(dump) = std::env::var("XLJS_DUMP_PRINTER_HTML") {
+            std::fs::write(dump, &out.html).unwrap();
+        }
+        // The paper without margins; the margins, header and footer in the pages.
+        assert!(out.html.contains("@page s0{size:841.89pt 595.276pt;margin:0}"), "{}", &out.html[..2000]);
+        assert!(!out.html.contains("@top-left"));
+        assert!(out.html.contains("<body class=\"xljs-print xljs-printer\">"));
+        assert!(out.html.contains("class=\"xljs-hf xljs-hf-t s0-t0\""));
+        assert!(out.html.contains(".xljs-hf.s0-t0::before{content:\"売上一覧\""));
+        // &P / &N: the sections' counter and the number of pages.
+        assert!(out.html.contains(&format!("content:counter(xljs-page) \" / \" \"{}\" \" ページ\"", out.pages)), "page numbers");
+        assert!(out.html.contains(";--hl:") && out.html.contains(";--hl2:"));
+        // The papers: A4 landscape (3 pages), B5 portrait (1 page).
+        assert_eq!(out.papers, vec![SheetPaper { width: 297.0, height: 210.0, pages: 3 }, SheetPaper { width: 182.0, height: 257.0, pages: 1 }]);
+        // Not for a PDF.
+        let pdf = workbook_html(&b, &PrintOptions::default()).unwrap();
+        assert!(!pdf.html.contains("xljs-hf") && pdf.html.contains("@top-left"));
+    }
+
+    #[test]
+    fn chosen_pages() {
+        let _l = crate::testutil::lock_lang("ja");
+        let sel = |s: &str, n: usize| page_selection(s, n).map(|v| v.iter().enumerate().filter(|x| *x.1).map(|x| x.0 + 1).collect::<Vec<_>>());
+        assert_eq!(sel("1,3,5-7", 10).unwrap(), vec![1, 3, 5, 6, 7]);
+        assert_eq!(sel(" 8- ", 10).unwrap(), vec![8, 9, 10]);
+        assert_eq!(sel("-2", 10).unwrap(), vec![1, 2]);
+        assert_eq!(sel("２，４〜５", 10).unwrap(), vec![2, 4, 5]);
+        assert_eq!(sel("3-20", 4).unwrap(), vec![3, 4]);
+        for bad in ["", "a", "0", "3-1", "-", "1.5"] {
+            assert!(sel(bad, 10).is_err(), "{bad}");
+        }
+        assert!(sel("9", 4).unwrap_err().to_string().contains("全部で 4 ページ"));
+
+        // print.xlsx: A4 landscape (3 pages), B5 portrait (1 page).
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/xlsx/print.xlsx");
+        let b = super::super::xlsx::open_bytes(&std::fs::read(path).unwrap(), path.into()).unwrap();
+        let o = PrintOptions { pages: Some("2,4".into()), ..Default::default() };
+        let out = workbook_html(&b, &o).unwrap();
+        assert_eq!((out.pages, out.total), (2, 4));
+        assert_eq!(out.papers.iter().map(|p| p.pages).collect::<Vec<_>>(), vec![1, 1]);
+        // As for a printer, the pages keep their numbers; the sides go by the
+        // pages printed (2 on the front, 4 on the back).
+        assert!(out.html.contains("<body class=\"xljs-print xljs-printer\">"));
+        assert_eq!(out.html.matches("<section class=\"xljs-page").count(), 2);
+        assert!(out.html.contains("<section class=\"xljs-page\" style=\"counter-set:xljs-page 2;"));
+        assert!(out.html.contains("<section class=\"xljs-page\" data-even style=\"counter-set:xljs-page 4;"));
+        assert!(out.html.contains(&format!("\" / \" \"4\"")), "&N is all the pages");
+        // All pages: the even ones marked, no counter-set.
+        let all = workbook_html(&b, &PrintOptions::default()).unwrap();
+        assert_eq!((all.pages, all.total), (4, 4));
+        assert_eq!(all.html.matches("<section class=\"xljs-page\" data-even").count(), 2);
+        assert!(!all.html.contains("counter-set"));
+        // Pages 2 and 3 (the same paper): 2 on the front, 3 on the back.
+        let out = workbook_html(&b, &PrintOptions { pages: Some("2,3".into()), ..Default::default() }).unwrap();
+        assert!(out.html.contains("<section class=\"xljs-page\" style=\"counter-set:xljs-page 2;"));
+        assert!(out.html.contains("<section class=\"xljs-page\" data-even style=\"counter-set:xljs-page 3;"));
+        // On a printer each paper is a job of its own: the B5 page (4) starts on a front.
+        let out = workbook_html(&b, &PrintOptions { printer_layout: true, ..Default::default() }).unwrap();
+        let even: Vec<bool> = out.html.split("<section class=\"xljs-page\"").skip(1).map(|x| x.starts_with(" data-even")).collect();
+        assert_eq!(even, vec![false, true, false, false]);
+        let out = workbook_html(&b, &PrintOptions { printer_layout: true, pages: Some("3,4".into()), ..Default::default() }).unwrap();
+        assert_eq!(out.html.matches(" data-even").count(), 0);
+    }
+
+    #[test]
+    fn duplex_mirrors_margins() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/xlsx/print.xlsx");
+        let b = super::super::xlsx::open_bytes(&std::fs::read(path).unwrap(), path.into()).unwrap();
+        let mirrored = |o: PrintOptions| {
+            let out = workbook_html(&b, &PrintOptions { printer_layout: true, ..o }).unwrap();
+            // Sheet by sheet (s0 landscape, s1 portrait).
+            ["page:s0;", "page:s1;"].map(|p| out.html.split("<section").any(|x| x.contains(p) && x.contains(";--mm:")))
+        };
+        let duplex = |d: &str| PrintOptions { duplex: Some(d.into()), ..Default::default() };
+        assert_eq!(mirrored(PrintOptions::default()), [false, false]);
+        // Turned over the long edge: the portrait pages' left and right; the short edge: the landscape pages'.
+        assert_eq!(mirrored(duplex("long")), [false, true]);
+        assert_eq!(mirrored(duplex("short")), [true, false]);
+        assert_eq!(mirrored(duplex("none")), [false, false]);
+        assert_eq!(mirrored(PrintOptions { mirror_margins: Some(false), ..duplex("long") }), [false, false]);
+        assert_eq!(mirrored(PrintOptions { mirror_margins: Some(true), ..Default::default() }), [true, true]);
+    }
+
+    #[test]
+    fn page_setup_from_the_sheet() {
+        let xml = r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><printOptions gridLines="1"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToHeight="0" pageOrder="overThenDown"/>"#;
+        let b = super::super::xlsx::open_bytes(&crate::testutil::xlsx_with_sheet(xml), String::new()).unwrap();
+        let sh = Sheet::new(&b, "Sheet1").unwrap();
+        let s = setup_of(&sh, &PrintOptions::default()).unwrap();
+        // fitToWidth absent: 1 page wide; fitToHeight 0: as many pages as needed.
+        assert_eq!(s.fit, Some((1, 0)));
+        assert!(s.over_then_down && s.grid);
     }
 }
 
@@ -2323,9 +2675,16 @@ pub(super) fn install(n: &super::N) {
             // The pages show what the formulas give now, not what was saved
             // before the script wrote its values.
             super::xlsx_calc::refresh(b);
+            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
-        a.ret(serde_json::json!({ "html": out.html, "charts": out.charts, "pages": out.pages }).to_string())
+        a.ret(serde_json::json!({ "html": out.html, "charts": out.charts, "pages": out.pages, "total": out.total, "papers": out.papers }).to_string())
+    });
+    // xlsxPrintSetup(book, optionsJSON) -> JSON [SheetSetup]
+    n.set("xlsxPrintSetup", |h, a| {
+        let o: PrintOptions = serde_json::from_str(&a.str(1)).map_err(|e| a.throw(&crate::Error::from(e)))?;
+        let out = super::xlsx::with_book(h, a, |b| print_setup(b, &o).map_err(|e| a.throw(&e)))?;
+        a.ret(serde_json::to_string(&out).map_err(|e| a.throw(&crate::Error::from(e)))?)
     });
     // xlsxPrintPages(book, optionsJSON) -> JSON [{ sheet, pages, across, down, scale, areas: [{ range, across, down, pages }] }]
     n.set("xlsxPrintPages", |h, a| {
@@ -2333,6 +2692,7 @@ pub(super) fn install(n: &super::N) {
         o.layout_only = true;
         let out = super::xlsx::with_book(h, a, |b| {
             super::xlsx_calc::refresh(b);
+            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
         a.ret(serde_json::to_string(&out.sheets).map_err(|e| a.throw(&crate::Error::from(e)))?)

@@ -1,3 +1,4 @@
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -277,7 +278,7 @@ const picked = await ui.table([{ a: 1 }, { a: 2 }], { selectable: true });
 await ui.form({
   title: "t",
   fields: [{ name: "src", label: "入力", type: "file" }, { name: "memo", label: "メモ" }, { name: "pw", label: "pw", type: "password" }],
-  async onSubmit(v, ctx) { ctx.log(fs.readText(v.src).trim() + ":" + v.memo); },
+  buttons: [{ label: "実行", variant: "primary", async onClick(v, form) { form.log(fs.readText(v.src).trim() + ":" + v.memo); } }],
 });
 const second = await ui.form({ title: "second", fields: [{ name: "x", label: "x" }] });
 fs.writeText(dest, [name, fs.readText(f).trim(), dir.walk("*.txt").toArray().length, picked.length, second.x, xljs.args.length].join(",") + "\n");
@@ -299,7 +300,7 @@ fn record_then_replay() {
         "showDirectoryPicker": [p("dir")],
         "showSaveFilePicker": [p("dir/out.txt")],
         "table": [[1]],
-        "form": [{ "src": p("a.txt"), "memo": "m", "pw": "secret" }, { "x": "y" }],
+        "form": [{ "src": p("a.txt"), "memo": "m", "pw": "secret" }, null, { "x": "y" }],
     });
     let u = std::sync::Arc::new(crate::ui::Mock::from_json(&answers.to_string(), None).unwrap());
     let quiet = || -> crate::engine::Out { std::sync::Arc::new(std::sync::Mutex::new(std::io::sink())) };
@@ -309,7 +310,7 @@ fn record_then_replay() {
     assert!(matches!(r.result, Ok(0)) && r.failed.is_empty(), "{:?} {:?}", r.result.as_ref().map_err(|e| e.to_string()), r.failed);
 
     // The paths name the copies; the password is not written; the form
-    // with onSubmit is closed (null) before the second one.
+    // with a button's onClick is closed (null) before the second one.
     assert_eq!(case_json(&root, "記録"), serde_json::json!({
         "script": "main.js",
         "now": "2026-04-10T09:00:00",
@@ -417,8 +418,10 @@ fn record_form_windows() {
 await ui.form({
   title: "w",
   fields: [{ name: "n", label: "数", type: "number", min: 1, default: 1 }, { name: "f", label: "ファイル", type: "file" }],
-  buttons: [{ label: "確認", onClick(v, ctx) { ctx.log("確認 " + v.n); } }],
-  async onSubmit(v, ctx) { ctx.log("実行 " + v.n + " " + fs.readText(v.f).trim()); },
+  buttons: [
+    { label: "確認", onClick(v, form) { form.log("確認 " + v.n); } },
+    { label: "実行", variant: "primary", async onClick(v, form) { form.log("実行 " + v.n + " " + fs.readText(v.f).trim()); } },
+  ],
 });
 const picked = await ui.table([{ a: 1 }, { a: 2 }, { a: 3 }], { selectable: true });
 const v = await ui.form({ title: "second", fields: [{ name: "x", label: "x" }] });
@@ -476,7 +479,7 @@ fn suggest_and_remove_variants() {
     { name: "区分", label: "区分", type: "select", options: ["通常", "至急"], default: "通常" },
     { name: "控え", label: "控え/出す", type: "checkbox" },
   ],
-  onSubmit(v, ctx) { ctx.log(`${v.名前} x${v.数} ${v.区分} ${v.控え}`); },
+  buttons: [{ label: "登録", variant: "primary", onClick(v, form) { form.log(`${v.名前} x${v.数} ${v.区分} ${v.控え}`); } }],
 });
 "#,
         r#"{"script": "main.js", "answers": {"form": [{"名前": "山田", "数": 9}]}, "variants": {"手書き": {"form": [{"数": 5}]}}}"#,
@@ -510,5 +513,112 @@ fn suggest_and_remove_variants() {
     assert!(remove(&path, "基本", "区分＝至急").is_err());
     remove(&path, "基本", "").unwrap();
     assert!(!c.dir.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A manual from a case: the steps with the forms as they were answered
+/// (the fields changed and the button in the marks), the dialogs, the
+/// files written, and the notes in the Markdown; without a UI that can
+/// take pictures, no pictures.
+#[test]
+fn manual_of_a_case() {
+    let _g = lock_lang("ja");
+    let script = r#"
+await ui.form({
+  title: "受注入力",
+  tabs: [
+    { label: "基本", fields: [
+      { name: "customer", label: "得意先", required: true },
+      { name: "kind", label: "区分", type: "select", options: [{ value: "a", label: "通常" }, { value: "b", label: "至急" }] },
+    ] },
+    { label: "詳細", fields: [{ name: "memo", label: "備考" }] },
+  ],
+  buttons: [{ label: "登録", variant: "primary", onClick: async (v) => {
+    if (!confirm(`${v.customer} を登録しますか？`)) return;
+    fs.writeText("out.txt", v.customer + "\n");
+    alert("登録しました");
+  } }],
+});
+"#;
+    let case = r#"{"script": "main.js", "answers": {"form": [{"customer": "山田商店", "kind": "b", "memo": "急ぎ"}], "confirm": [true]}}"#;
+    let root = project(script, case);
+    let main = root.join("main.js").to_string_lossy().into_owned();
+    let (made, md) = manual::make(&main, "基本", &options(false), None).unwrap();
+    let ids: Vec<&str> = made.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["form-1", "confirm-1", "alert-1", "form-2"], "{made:?}");
+    assert_eq!(made.steps[0].text[0], "次のように入力して［登録］を押します。");
+    assert!(made.steps[0].text.contains(&"- **区分**: 「至急」".to_string()), "{made:?}");
+    assert!(made.steps.iter().all(|s| s.images.is_empty()));
+    assert_eq!(made.failed, [t!("manual.noShots")]);
+    assert_eq!(made.results, ["- `out.txt` ができます（すでにあれば書き換わります）。"]);
+
+    // The screens: one per tab of the fields changed, the button on the last.
+    let c = manual::find_case(&main, "基本").unwrap();
+    let events = run::run_with(&c, &c.plans()[0], Duration::from_secs(20), "test", true).unwrap();
+    let screens: Vec<&Value> = events.iter().filter(|e| text(e, "type") == "screen").collect();
+    assert_eq!(screens.len(), 5); // 2 tabs, confirm, alert, closing
+    assert_eq!(screens[0]["mark"]["fields"], json!(["customer", "kind"]));
+    assert_eq!((&screens[0]["mark"]["tab"], &screens[0]["mark"]["button"]), (&json!(0), &Value::Null));
+    assert_eq!(screens[1]["mark"]["fields"], json!(["memo"]));
+    assert_eq!(screens[1]["mark"]["button"], json!({"kind": "button", "index": 0}));
+    assert_eq!(screens[0]["init"]["type"], "init");
+    assert_eq!(screens[0]["title"], "受注入力");
+    assert_eq!((&screens[2]["page"], &screens[2]["kind"], &screens[2]["answer"]), (&json!("dialog"), &json!("confirm"), &json!(true)));
+    assert_eq!(screens[4]["mark"]["button"], json!({"kind": "cancel"}));
+    // A normal run has none.
+    let events = run::run(&c, &c.plans()[0], Duration::from_secs(20), "test").unwrap();
+    assert!(!events.iter().any(|e| text(e, "type") == "screen"));
+
+    // The notes stay when the manual is made again.
+    let mut notes = manual::load_notes(&c.dir).unwrap();
+    notes.steps.insert("form-1".into(), manual::StepNote { note: "得意先は正式名称で。".into(), hide: false });
+    notes.steps.insert("alert-1".into(), manual::StepNote { note: String::new(), hide: true });
+    manual::save_notes(&c.dir, &notes).unwrap();
+    manual::write_markdown(&c.dir).unwrap();
+    let (_, md2) = manual::make(&main, "基本", &options(false), None).unwrap();
+    assert_eq!(md, md2);
+    let text = std::fs::read_to_string(&md).unwrap();
+    assert!(text.starts_with("# mainの手順（基本）\n"), "{text}");
+    assert!(text.contains("得意先は正式名称で。") && !text.contains("登録しました"), "{text}");
+    assert!(md.ends_with("manual/基本.md") || md.ends_with("manual\\基本.md"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Renaming a variant keeps its place and takes its approved result
+/// along; renaming a case moves its folder and its manual's files.
+#[test]
+fn renaming_cases_and_variants() {
+    let _g = lock_lang("ja");
+    let root = project("alert(1);\n", r#"{"script": "main.js", "variants": {"a": {}, "b": {}}}"#);
+    let path = root.to_string_lossy().into_owned();
+    let dir = root.join(TESTS_DIR).join("基本");
+    std::fs::create_dir_all(dir.join("expected")).unwrap();
+    std::fs::write(dir.join("expected/a.jsonl"), "{}\n").unwrap();
+    rename(&path, "基本", "a", "c").unwrap();
+    let c = cases(&root).unwrap().remove(0);
+    assert_eq!(c.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["c", "b"]);
+    assert!(c.expected_path("c").is_file() && !c.expected_path("a").exists());
+    assert!(rename(&path, "基本", "c", "b").is_err(), "taken");
+    assert!(rename(&path, "基本", "c", "x/y").is_err());
+    assert!(rename(&path, "基本", "ない", "y").is_err());
+
+    // The manual of the case follows it.
+    let made = manual::Made { case: "基本".into(), script: "main.js".into(), ..Default::default() };
+    let steps = manual::folder(&dir).join("steps.json");
+    std::fs::create_dir_all(steps.parent().unwrap()).unwrap();
+    std::fs::write(&steps, serde_json::to_string(&made).unwrap()).unwrap();
+    manual::write_markdown(&dir).unwrap();
+    std::fs::write(manual::folder(&dir).join("基本.pdf"), "PDF").unwrap();
+    rename(&path, "基本", "", "月次").unwrap();
+    let to = root.join(TESTS_DIR).join("月次");
+    assert!(!dir.exists() && to.join("case.json").is_file());
+    let m = manual::folder(&to);
+    assert!(m.join("月次.md").is_file() && m.join("月次.html").is_file() && m.join("月次.pdf").is_file() && !m.join("基本.md").exists());
+    assert_eq!(manual::load_made(&to).unwrap().case, "月次");
+    assert!(std::fs::read_to_string(m.join("月次.md")).unwrap().contains("月次"));
+    std::fs::create_dir_all(root.join(TESTS_DIR).join("週次")).unwrap();
+    std::fs::write(root.join(TESTS_DIR).join("週次/case.json"), r#"{"script": "main.js"}"#).unwrap();
+    assert!(rename(&path, "月次", "", "週次").is_err(), "taken");
+    assert!(rename(&path, "月次", "", "_x").is_err());
     let _ = std::fs::remove_dir_all(&root);
 }

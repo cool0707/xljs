@@ -157,6 +157,11 @@ impl Window for Rec {
 }
 
 impl Rec {
+    /// All the events posted since the last call.
+    fn take_all(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.posts.lock().unwrap())
+    }
+
     /// The events of a type posted since the last call.
     fn take(&self, ty: &str) -> Vec<Value> {
         let mut p = self.posts.lock().unwrap();
@@ -383,18 +388,22 @@ fn wizard_prompts() {
         ws.cell_mut((5, 7)).set_formula("SUM(E2:E6)");
     }
     umya_spreadsheet::writer::xlsx::write(&wb, &book).unwrap();
-    let o = crate::api::workbook_outline(&book.to_string_lossy(), 2).unwrap();
+    let o = crate::book::outline(&book.to_string_lossy(), 2).unwrap();
     assert!(o.contains("シート「明細」（A1:E7、7 行 × 5 列）"), "{o}");
-    assert!(o.contains("先頭 2 行") && o.contains("| 1 | 日付 | 顧客 |") && !o.contains("顧客3"), "{o}");
-    assert!(o.contains("E2: `=C2*D2` （E2〜E6 に同じ形の数式が 5 セル）") && o.contains("E7: `=SUM(E2:E6)`"), "{o}");
-    assert!(!crate::api::workbook_outline(&book.to_string_lossy(), 0).unwrap().contains("先頭"));
+    assert!(o.contains("表 A1:E7: 見出しは 1 行目、データは 2〜6 行目（5 行）、7 行目は合計の行、数式の並びから推定。"), "{o}");
+    assert!(o.contains("- 列: A「日付」、B「顧客」、C「数量」、D「単価」、E「金額」\n"), "{o}");
+    assert!(o.contains("見出しとデータの先頭 2 行:") && o.contains("| 1 | 日付 | 顧客 |") && o.contains("顧客3") && !o.contains("顧客4"), "{o}");
+    assert!(o.contains("- E2:E6: `=C2*D2`\n") && o.contains("- E7: `=SUM(E2:E6)`\n"), "{o}");
+    // Without rows: where the table is and its header, no cells.
+    let o = crate::book::outline(&book.to_string_lossy(), 0).unwrap();
+    assert!(o.contains("表 A1:E7: 見出しは 1 行目") && o.contains("A「日付」") && !o.contains("先頭") && !o.contains("顧客2"), "{o}");
 
     // A port: the macro and the sheets go to an attachment by default.
     let macro_book = crate::testutil::repo_path("testdata/scripts/macro.xlsm").to_string_lossy().into_owned();
     let a = port_answers(&macro_book);
     assert_eq!(wizard::attachment_name(&a).as_deref(), Some("macro_xljs.md"));
     let p = wizard::prompt(&a);
-    assert!(p.contains("## ブックのマクロとシート構成\n\nマクロ（VBA）とシートの構成（大きさ・先頭の行・数式）は添付ファイル「macro_xljs.md」にあります。"), "{p}");
+    assert!(p.contains("## ブックのマクロとシート構成\n\nマクロ（VBA）とシートの構成（大きさ・表の位置・数式）は添付ファイル「macro_xljs.md」にあります。"), "{p}");
     assert!(!p.contains("Sub 売上集計()") && !p.contains("## ブックのシート構成"), "{p}");
     let out = tempdir();
     let f = wizard::write_attachment(&a, &out).unwrap().unwrap();
@@ -413,7 +422,7 @@ fn wizard_prompts() {
     let p = wizard::prompt(&a);
     assert!(p.starts_with("# 依頼: Excel のマクロ（VBA）を xljs に移植する"), "{p}");
     assert!(p.contains("Sub 売上集計()") && p.contains("## ブックのシート構成"), "{p}");
-    assert!(p.contains("- 形式: フォームアプリ（通常のスクリプト。@mode app にしない）。入力を 1 画面のフォーム（ui.form）") && p.contains("- 入力ファイル: あり — 販売システムの売上 xlsx"), "{p}");
+    assert!(p.contains("- 形式: フォームアプリ（通常のスクリプト。@mode app にしない。画面は ui.form、機能ごとに画面を分けるなら ui.forms）。やりたいことから、入力して実行するツールか、開いたまま使うアプリ") && p.contains("- 入力ファイル: あり — 販売システムの売上 xlsx"), "{p}");
     assert!(p.contains("内容が分かる短い日本語の名前") && p.contains("特になし。マクロと同じ動作"), "{p}");
     assert!(p.contains("まずマクロが何をしているか") && !p.contains("あなたは「xljs」"), "{p}");
     assert_eq!(wizard::file_name(&a), "新しいスクリプト.js");
@@ -433,12 +442,12 @@ fn wizard_prompts() {
     };
     let p = wizard::prompt(&a);
     assert_eq!(wizard::file_name(&a), "在庫_管理.js");
-    assert!(p.contains("- 形式: 専用の HTML 画面を持つアプリ") && p.contains("「在庫_管理.js」") && p.contains("## やりたいこと\n\n在庫を一覧で見たい") && p.contains("ui/index.html"), "{p}");
+    assert!(p.contains("- 形式: カスタムアプリ（@mode app。専用の HTML の画面 ui/index.html を持つ）") && p.contains("「在庫_管理.js」") && p.contains("## やりたいこと\n\n在庫を一覧で見たい") && p.contains("ui/index.html"), "{p}");
     assert!(!p.contains("- 入力:") && !p.contains("入力ファイル"), "{p}");
     assert_eq!(wizard::file_name(&wizard::Answers { name_mode: "name".into(), name: "a.ts".into(), ..Default::default() }), "a.ts");
     assert!(!p.contains("見た目"), "{p}");
 
-    assert!(p.contains("- コードの前に、画面の構成") && !p.contains("使う人") && !p.contains("実行している人の情報") && !p.contains("- データ:"), "{p}");
+    assert!(p.contains("- コードの前に、作るもの（入力して実行するツールか、開いたまま使うアプリか）、画面の構成") && !p.contains("使う人") && !p.contains("実行している人の情報") && !p.contains("- データ:"), "{p}");
 
     // How it is used: several people, their own details from Active Directory, data kept in a database.
     let p = wizard::prompt(&wizard::Answers { users: "shared".into(), use_ad: true, data: "keep".into(), ..a.clone() });
@@ -527,7 +536,9 @@ fn templates_run() {
     write_text(&answers, r#"{"form": [{"name": "山田"}]}"#).unwrap();
     let r = crate::engine::tests::run_script(&form.to_string_lossy(), &answers.to_string_lossy(), &[]);
     assert_eq!(r.code, 0, "{:?} {}", r.err, r.stderr);
-    assert!(r.stderr.contains("山田 さん、こんにちは！"), "{}", r.stderr);
+    // The form stays open: the button's onClick writes in its log.
+    assert!(text.contains("onClick(values, form)") && text.contains("label: \"実行\", variant: \"primary\""), "{text}");
+    assert!(r.stdout.contains("山田 さん、こんにちは！"), "{} {}", r.stdout, r.stderr);
 
     let app = dir.join("新しいカスタムアプリ.js");
     write_template(&app, Template::App).unwrap();
@@ -800,7 +811,7 @@ fn test_cases_in_the_session() {
         {"case": "月次", "variant": "", "status": "fail", "approved": false, "problems": [], "lines": ["- out: a", "+ out: b"], "transcript": [{"type": "out", "text": "b"}]},
         {"case": "月次", "variant": "商品別", "status": "pass", "approved": false, "problems": [], "lines": [], "transcript": []},
     ]});
-    s.tests_finished(&format!("{report}\n"), "");
+    s.tests_finished(&format!("{report}\n"), "", "");
     let t = w.take("tests");
     assert_eq!((&t[0]["fail"], &t[0]["outcomes"][0]["name"], &t[0]["outcomes"][1]["name"]), (&json!(1), &json!("月次/"), &json!("月次/商品別")));
     assert!(t[0]["outcomes"][0].get("transcript").is_none());
@@ -814,8 +825,44 @@ fn test_cases_in_the_session() {
     assert!(text.contains("```\n- out: a\n+ out: b\n```") && text.ends_with("出力してください（省略しないでください）。"), "{text}");
     assert!(!text.contains("case.json") && !text.contains("answers"), "{text}");
 
+    // One run again: what it gives replaces that run shown; the others stay.
+    let one = json!({"pass": 1, "fail": 0, "new": 0, "problem": 0, "outcomes": [
+        {"case": "月次", "variant": "", "status": "pass", "approved": false, "problems": [], "lines": [], "transcript": []},
+    ]});
+    s.tests_finished(&format!("{one}\n"), "", "月次/");
+    let t = w.take("tests");
+    assert_eq!((&t[0]["pass"], &t[0]["fail"], t[0]["outcomes"].as_array().unwrap().len()), (&json!(2), &json!(0), 2));
+    assert_eq!((&t[0]["outcomes"][0]["status"], &t[0]["outcomes"][1]["name"]), (&json!("pass"), &json!("月次/商品別")));
+    // A run that cannot start: the others shown stay.
+    s.tests_finished("", "エラー: だめです\n", "月次/商品別");
+    let all = w.take_all();
+    assert!(all[0]["type"] == "testsFailed" && all[0]["message"].as_str().unwrap().contains("だめです"), "{all:?}");
+    assert_eq!((&all[1]["type"], all[1]["outcomes"].as_array().unwrap().len()), (&json!("tests"), 2));
+
+    // Renaming a variant (its approved result along) and a case (its folder); the outcomes shown follow.
+    write(&dir, ".xljs/tests/月次/case.json", r#"{"script": "main.js", "variants": {"商品別": {}, "z": {}}}"#);
+    write(&dir, ".xljs/tests/月次/expected/商品別.jsonl", "");
+    page(&mut s, json!({"op": "testRename", "name": "月次/商品別", "rename": "店別"}));
+    let all = w.take_all();
+    assert_eq!((&all[0]["type"], &all[0]["from"], &all[0]["to"], &all[0]["case"]), (&json!("testRenamed"), &json!("月次/商品別"), &json!("月次/店別"), &json!(false)));
+    assert_eq!(all[1]["outcomes"][1]["name"], "月次/店別");
+    assert!(dir.join(".xljs/tests/月次/expected/店別.jsonl").is_file());
+    let text = std::fs::read_to_string(dir.join(".xljs/tests/月次/case.json")).unwrap();
+    assert!(text.find("店別").unwrap() < text.find("\"z\"").unwrap(), "{text}");
+    page(&mut s, json!({"op": "testRename", "name": "月次/店別", "rename": "z"}));
+    assert!(w.take("error")[0]["message"].as_str().unwrap().contains("すでにあります"));
+    page(&mut s, json!({"op": "testRename", "name": "月次/", "rename": "週次"}));
+    let all = w.take_all();
+    assert_eq!(all[0]["to"], "週次/");
+    assert_eq!((&all[1]["outcomes"][0]["name"], &all[1]["outcomes"][1]["name"], &all[1]["outcomes"][1]["case"]), (&json!("週次/"), &json!("週次/店別"), &json!("週次")));
+    assert!(dir.join(".xljs/tests/週次/case.json").is_file() && !dir.join(".xljs/tests/月次").exists());
+    page(&mut s, json!({"op": "testRename", "name": "週次/", "rename": "a/b"}));
+    assert!(w.take("error")[0]["message"].as_str().unwrap().contains("ケース名「a/b」は使えません"));
+    page(&mut s, json!({"op": "testRename", "name": "週次/", "rename": "月次"}));
+    w.take("tests");
+
     // Without a report: what kept the tests from running.
-    s.tests_finished("", "エラー: だめです\n");
+    s.tests_finished("", "エラー: だめです\n", "");
     assert!(w.take("tests")[0]["error"].as_str().unwrap().contains("だめです"));
 
     // A case cannot be recorded under a name that is taken or not a name.
@@ -827,4 +874,83 @@ fn test_cases_in_the_session() {
     assert!(std::fs::read_to_string(dir.join(".xljs/tests/月次/case.json")).unwrap().contains("\"x\""));
     page(&mut s, json!({"op": "testRecord", "name": "a/b"}));
     assert!(w.take("error")[0]["message"].as_str().unwrap().contains("ケース名「a/b」は使えません"));
+}
+
+/// The manual of a case: shown as made before, the notes saved with the
+/// Markdown made again, the pictures and the Markdown served to the page.
+#[test]
+fn manual_in_the_session() {
+    let _l = lock_lang("ja");
+    let dir = tempdir();
+    write(&dir, "main.js", "alert('こんにちは');\n");
+    write(&dir, ".xljs/tests/基本/case.json", r#"{"script": "main.js"}"#);
+    let main = dir.join("main.js").to_string_lossy().into_owned();
+    let (mut s, w, _rx) = session(&dir, "{}");
+    page(&mut s, json!({"op": "open", "path": main}));
+    let o = crate::testing::RunOptions { limit: Some(std::time::Duration::from_secs(20)), version: "test".into(), ..Default::default() };
+    crate::testing::manual::make(&main, "基本", &o, None).unwrap();
+
+    page(&mut s, json!({"op": "manual", "name": "基本"}));
+    let m = w.take("manual");
+    assert_eq!((&m[0]["case"], &m[0]["steps"][0]["id"]), (&json!("基本"), &json!("alert-1")));
+    assert!(m[0]["markdown"].as_str().unwrap().starts_with("# mainの手順（基本）"));
+
+    page(&mut s, json!({"op": "manualSave", "name": "基本", "manual": {"title": "あいさつ", "steps": {"alert-1": {"note": "OK を押します。"}}}}));
+    let m = w.take("manual");
+    assert_eq!(m[0]["steps"][0]["note"], "OK を押します。");
+    let md = m[0]["markdown"].as_str().unwrap();
+    assert!(md.starts_with("# あいさつ\n") && md.contains("OK を押します。"), "{md}");
+    let assets = DevAssets { dir: s.dir.clone() };
+    let served = assets.read("_manual/基本/基本.md").unwrap();
+    assert_eq!(String::from_utf8(served).unwrap().trim_end(), md.trim_end());
+    assert!(assets.read("_manual/基本/../case.json").is_err());
+    assert!(assets.read("_manual/../基本/case.json").is_err());
+
+    // An unknown case is an error.
+    page(&mut s, json!({"op": "manual", "name": "ない"}));
+    assert!(w.take("error")[0]["message"].as_str().unwrap().contains("ない"));
+}
+
+/// The look of a manual: a built-in one and a CSS file of the user's, in the
+/// page the preview shows; the PDF is printed from it.
+#[test]
+fn manual_look_and_pdf() {
+    let _l = lock_lang("ja");
+    let dir = tempdir();
+    write(&dir, "main.js", "alert('こんにちは');\n");
+    write(&dir, ".xljs/tests/基本/case.json", r#"{"script": "main.js"}"#);
+    write(&dir, "styles/社内.css", "h1 { color: navy; }");
+    let main = dir.join("main.js").to_string_lossy().into_owned();
+    let (mut s, w, rx) = session(&dir, &serde_json::json!({"showOpenFilePicker": [[dir.join("styles/社内.css").to_string_lossy()]]}).to_string());
+    page(&mut s, json!({"op": "open", "path": main}));
+    let o = crate::testing::RunOptions { limit: Some(std::time::Duration::from_secs(20)), version: "test".into(), ..Default::default() };
+    crate::testing::manual::make(&main, "基本", &o, None).unwrap();
+
+    page(&mut s, json!({"op": "manual", "name": "基本"}));
+    let m = w.take("manual");
+    assert_eq!((&m[0]["themes"][0], &m[0]["page"], &m[0]["pdf"]), (&json!("standard"), &json!("基本.html"), &json!(false)));
+    // The CSS file chosen is kept relative to the script's folder.
+    page(&mut s, json!({"op": "manualCss", "name": "基本"}));
+    let m = w.take("manual");
+    assert_eq!(m[0]["css"], "styles/社内.css");
+    page(&mut s, json!({"op": "manualSave", "name": "基本", "manual": {"theme": "simple", "css": "styles/社内.css"}}));
+    let assets = DevAssets { dir: s.dir.clone() };
+    let html = String::from_utf8(assets.read("_manual/基本/基本.html").unwrap()).unwrap();
+    assert!(html.contains("h1 { color: navy; }") && html.contains("border: 1px solid #000") && html.contains("<h1>mainの手順（基本）</h1>"), "{html}");
+    // A file that is gone: the notes are saved, the error told.
+    w.take_all();
+    page(&mut s, json!({"op": "manualSave", "name": "基本", "manual": {"css": "styles/ない.css"}}));
+    let posts = w.take_all();
+    let of = |t: &str| posts.iter().find(|p| p["type"] == t).cloned().unwrap_or_default();
+    assert_eq!(of("manual")["css"], "styles/ない.css");
+    assert!(of("error")["message"].as_str().unwrap_or("").contains("ない.css"), "{posts:?}");
+
+    // The PDF is printed (the mock UI writes nothing) and opened.
+    page(&mut s, json!({"op": "manualSave", "name": "基本", "manual": {}}));
+    page(&mut s, json!({"op": "manualPdf", "name": "基本"}));
+    assert_eq!(w.take("manualPdfStarted").len(), 1);
+    let ev = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(s.event(ev));
+    let p = w.take("manualPdf");
+    assert!(p[0]["file"].as_str().unwrap().ends_with("基本.pdf") && p[0].get("error").is_none(), "{p:?}");
 }

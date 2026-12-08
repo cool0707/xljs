@@ -41,7 +41,9 @@ Each change is marked with a comment that starts with `xljs:`.
   `pub(crate)`; `tables.rs` is the list of functions that take the `_xlfn.` prefix, cut out of
   `crates/xlsx/src/tables.rs`.
 - **`calc/src/recalc.rs`**: `Calc::seed`, so that `RAND()` does not draw the same numbers in
-  every run.
+  every run. `Calc::changes`: while it is `Some`, the cells whose values a calculation
+  changed (the results of formulas, the areas spills filled or left) are listed in it, for a host
+  that draws only what changed (RAS on web).
 - **`numfmt/src/parse.rs`, `render.rs`**: the Japanese date parts: `aaa` / `aaaa` (weekday),
   `g` / `gg` / `ggg` (era), `e` / `ee` (year in the era; GridCraft read `e` as the four-digit
   year) and `[$-ja-JP-x-gannen]` (元年). One assertion of `tests.rs` follows, with new ones.
@@ -56,6 +58,21 @@ Each change is marked with a comment that starts with `xljs:`.
   asks (`gridcraft_functions::set_dbcs`); `ASC`, `JIS` and `DBCS` convert the width; `YEN`,
   `DATESTRING` and `NUMBERSTRING` are new. `functions/src/text.rs` registers them, `lib.rs`
   exports `set_dbcs`.
+
+- **`core/Cargo.toml`**: the dependency on `js-sys` for wasm32, which `src/date.rs` uses there
+  (`js_sys::Date::now()`): RAS builds the engine for the browser.
+- **`core/src/parse.rs`** (`parse_time`): AM/PM is read only after a space, as Excel does (`7 a`
+  is a time; `7a`, `7am` and `7:00a` stay text).
+- **`calc/src/user.rs`** (new, with `pub mod user` in `lib.rs`): functions the host defines
+  (user-defined functions, as RAS's stand-in for Excel has the `@udf` functions of a program).
+  `Calc::user_functions` holds them; a call to a name that is neither a worksheet function nor a
+  name holding a LAMBDA goes to `Host::user_function` (`eval/call.rs`, `user_call`), which the
+  recalculation's host (`recalc/pass_host.rs`) passes to them. References are passed as
+  references with their values; `_xludf.` is taken off the name. Without them, such a call is
+  `#NAME?` as before. A call to such a name no longer makes its formula dynamic (calculated on
+  every change, `eval/special.rs`, `precedents`) unless a defined name has that name or the
+  formula has a LET or a LAMBDA: a user-defined function depends on its arguments only, as
+  Excel's that are not volatile.
 
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.

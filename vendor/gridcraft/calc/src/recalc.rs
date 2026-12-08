@@ -53,6 +53,13 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// xljs: the functions the host defines (user-defined functions), which formulas call by
+    /// name.
+    pub user_functions: crate::UserFunctionsSlot,
+    /// xljs: while `Some`, the cells whose values a calculation changed (the result of a formula,
+    /// the area a spill filled or left) are added here, for a host that draws only what changed
+    /// instead of comparing every cell. The cells the host itself wrote are not listed.
+    pub changes: Option<Vec<(usize, RangeRef)>>,
 }
 
 /// A set of cells by row, each row's columns in their own set: a window of rows and columns is
@@ -102,6 +109,8 @@ impl Default for Calc {
             circular: vec![],
             last_recalc_cells: 0,
             spill_errors: SpillErrors::default(),
+            user_functions: crate::UserFunctionsSlot::default(),
+            changes: None,
         }
     }
 }
@@ -345,6 +354,10 @@ impl Calc {
             }
         }
         self.graph.settle();
+        // xljs: the spills that went with their formulas.
+        if let Some(log) = &mut self.changes {
+            log.extend(cleared.iter().copied());
+        }
         if wb.calc.mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
@@ -499,7 +512,7 @@ impl Calc {
             let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);
@@ -572,6 +585,10 @@ impl Calc {
                 }
                 if cell.value != value {
                     cell.value = value;
+                    // xljs: see `changes`.
+                    if let Some(log) = &mut self.changes {
+                        log.push((key.0, RangeRef::new(key.1, key.1)));
+                    }
                 }
             }
         }
@@ -604,6 +621,10 @@ impl Calc {
                         cell.value = Value::Error(CellError::Spill);
                         self.spill_errors.insert(*key);
                     }
+                    // xljs: see `changes`.
+                    if let Some(log) = &mut self.changes {
+                        log.push((key.0, RangeRef::new(key.1, key.1)));
+                    }
                     let mut blocked_dependents = Vec::new();
                     self.graph.dependents_of_range(key.0, range, &mut blocked_dependents);
                     spill_changes.extend(blocked_dependents.into_iter().filter(|dependent| dependent != key));
@@ -613,6 +634,10 @@ impl Calc {
                 }
             }
             if let Some(range) = changed_range {
+                // xljs: see `changes`.
+                if let Some(log) = &mut self.changes {
+                    log.push((key.0, range));
+                }
                 let mut dependents = Vec::new();
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
                 let freed_old_range = match (old, sheet.spill_ranges.get(&key.1)) {

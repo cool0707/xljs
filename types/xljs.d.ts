@@ -36,6 +36,8 @@ declare global {
      * 画像は data: URL で埋め込む。改ページは CSS の break-before / break-after。書き出したファイルの絶対パスを返す
      */
     htmlToPdf(html: string, dest: PathLike, options?: HtmlPdfOptions): Promise<string>;
+    /** このパソコンのプリンター（既定のプリンターが先頭）。コンソールでは空、mock では 2 台の架空のプリンター */
+    printers(): PrinterInfo[];
   }
   const xljs: Xljs;
 
@@ -170,13 +172,14 @@ declare global {
   }
 
   interface Progress {
-    total: number;
+    readonly total: number;
     readonly done: number;
-    message: string;
+    readonly message: string;
     /** ユーザーがキャンセル（またはコンソールで Ctrl+C）したか */
     readonly cancelled: boolean;
-    /** 完了件数とメッセージを更新する */
-    update(done: number, message?: string): this;
+    /** 完了件数（と総数・メッセージ）を更新する。total を省略すると前回の総数。フォームの form.progress と同じ形 */
+    update(done: number, total?: number, message?: string): this;
+    update(done: number, message: string): this;
     /** 完了件数を 1 増やす */
     increment(message?: string): this;
     close(): void;
@@ -186,8 +189,8 @@ declare global {
     /** 各要素の表示ラベル。既定はハンドルなら relativePath */
     label?: (item: T, index: number) => string;
     /**
-     * キャンセルされたとき: "exit"（既定）はスクリプトを終了する（終了コード 1。フォームの ctx.withProgress では onSubmit を終える）。
-     * "break" は反復を終えるだけ（続きの処理で ui.cancelled / ctx.cancelled を見る）
+     * キャンセルされたとき: "exit"（既定）はスクリプトを終了する（終了コード 1。フォームの form.withProgress ではボタンの onClick を終える）。
+     * "break" は反復を終えるだけ（続きの処理で ui.cancelled / form.cancelled を見る）
      */
     onCancel?: "exit" | "break";
   }
@@ -205,17 +208,19 @@ declare global {
     withProgress<T>(iterable: Iterable<T>, options?: WithProgressOptions<T> | string): Generator<T, void, undefined>;
     withProgress<T>(iterable: AsyncIterable<T>, options?: WithProgressOptions<T> | string): AsyncIterableIterator<T>;
     /**
-     * 入力フォームを表示する。キャンセルされると null。
+     * フォーム（項目の定義だけで作る画面）を表示する。入力欄・表・グラフ・ボタン・タブを置ける。
+     * onClick のあるボタン（buttons）を押すと、ウィンドウを開いたまま onClick を実行して進捗とログを表示し、続けて使える
+     * （入力して実行するツールも、一覧・登録のある開いたまま使うアプリも、この形で作る）。
+     * onClick のないボタンは、検証して閉じ、その値を返す（buttons を省くと「OK」ボタン 1 つ。途中で少し尋ねるだけのとき）。
+     * ウィンドウが閉じられたら、最後にボタンを押したときの（検証を通った）値を返す（なければ null）。
      * ネイティブ UI ではウィンドウ（WebView2）、コンソールでは対話入力になる。
-     * onSubmit や buttons を指定すると、実行後もウィンドウを開いたまま進捗とログを表示し、
-     * ウィンドウが閉じられたときに最後に送信された（検証を通った）値を返す。
      */
     form<V extends FormValues = FormValues>(options: FormOptions<V>): Promise<V | null>;
     /**
      * 複数のフォームを 1 つのウィンドウにまとめ、左（side: "right" なら右）のサイドメニューで切り替えて表示する。
      * メニューの上のハンバーガーボタンでメニューをアイコンだけの幅に畳める。各フォームは ui.form と同じように動く
-     * （onSubmit・buttons・検証・remember。値は別々）。ウィンドウが閉じられると、フォームごとの最後に送信された値
-     * （送信されていなければ null）の配列を返す。送信ボタン（onSubmit なし）・キャンセル・Esc はウィンドウを閉じる。
+     * （buttons・検証・remember。値は別々）。ウィンドウが閉じられると、フォームごとの最後にボタンを押したときの値
+     * （押していなければ null）の配列を返す。onClick のないボタン・キャンセル・Esc はウィンドウを閉じる。
      * コンソール・mock では forms の順に 1 つずつ尋ねる
      */
     forms(options: FormsOptions): Promise<(FormValues | null)[]>;
@@ -257,134 +262,287 @@ declare global {
     "checkbox" | "textarea" | "file" | "files" | "folder" | "saveFile" | "table" | "chart" |
     "switch" | "checkboxes" | "segmented" | "combobox" | "slider" | "dateRange" | "tags" | "note" | "image";
 
+  /** 選択肢（select / radio / checkboxes / segmented / combobox）。文字列なら値と表示が同じ */
+  type FormOption = string | { value: string; label?: string };
+
   /**
-   * フォームの項目。値の型は type による:
-   * text / password / textarea / select / radio / combobox は string、number は number | null、
-   * date は Date | null（ローカル日付）、month は "YYYY-MM" | null、time は "HH:MM" | null、
-   * checkbox / switch は boolean、slider は number、checkboxes / tags は string[]、
-   * segmented は string（multiple: true なら string[]）、dateRange は { from: Date, to: Date } | null、
-   * note・image は値なし、file / saveFile は FileSystemFileHandle | null、
-   * files は FileSystemFileHandle[]、folder は FileSystemDirectoryHandle | null、
-   * table は選択した行（元のオブジェクト）の配列（selectable: "single" なら行か null。selectable なしなら値なし。
-   * 編集できる表で selectable なしならすべての行）、
-   * chart は値なし（editable なガントチャートだけ、すべての行（編集が書き込まれた元のオブジェクト））
+   * フォームの項目。type ごとに使えるキーが決まっている（ほかの type のキーや、ないキーを書くとエラー）。
+   * 値の型も type による（各型の説明を参照）
    */
-  interface FormField {
+  type FormField = FormTextField | FormTextareaField | FormNumberField | FormSliderField | FormDateField | FormDateRangeField |
+    FormSelectField | FormRadioField | FormCheckboxField | FormCheckboxesField | FormSegmentedField | FormComboboxField |
+    FormTagsField | FormFileField | FormFilesField | FormTableField | FormChartField | FormNoteField | FormImageField;
+
+  /** すべての項目に共通のキー */
+  interface FormFieldBase {
     /** 値のキー */
     name: string;
-    /** 表示名（既定は name） */
+    /** 表示名（既定は name。note・image は既定なし） */
     label?: string;
     /** ラベルの前に出す Font Awesome のアイコン（"folder-open" は solid、"fa-regular fa-calendar" のようにクラスでも可） */
     icon?: string;
-    /**
-     * 既定 "text"。switch はオン・オフのスイッチ（checkbox と同じ値）、checkboxes は options の複数選択、
-     * segmented は options を並べたボタン（radio と同じ値。multiple: true で複数選択）、
-     * combobox は入力で options を絞り込んで選ぶ欄（allowCustom: true なら自由入力も可）、
-     * slider は min〜max（既定 0〜100）のスライダー、dateRange は開始日と終了日、
-     * tags は Enter かカンマで区切って入力する文字列のリスト、
-     * note は入力欄ではなくメッセージの表示（label が見出し、default が本文、variant が種類）、
-     * image は画像の表示（default が画像。label を付けなければフォームの幅いっぱいに置く）
-     */
-    type?: FormFieldType;
-    /**
-     * 初期値。ファイル系はパスかハンドル、date は Date か "YYYY-MM-DD"、table は選択する行（行そのものか番号、配列可）、
-     * checkboxes / tags / segmented（multiple）は配列、dateRange は { from, to } か [from, to]（Date か "YYYY-MM-DD"）、note は本文、
-     * image は画像ファイル（PNG・JPEG・GIF・BMP・WebP・ICO・SVG。パス・ハンドル・File）・バイト列（Uint8Array / ArrayBuffer）・
-     * "https://..." や "data:image/..." の URL。ctx.setValue で画像を差し替えられる
-     */
-    default?: unknown;
-    /** 入力必須（checkbox / switch はオン必須、checkboxes は 1 つ以上、table は 1 行以上の選択が必須、dateRange は両方） */
-    required?: boolean;
-    /** select / radio / checkboxes / segmented / combobox の選択肢 */
-    options?: (string | { value: string; label?: string })[];
-    /** segmented で複数選べるようにする（値は string[]） */
-    multiple?: boolean;
-    /** combobox で選択肢にない入力も値として受け付ける */
-    allowCustom?: boolean;
-    /** image の置き方（既定 "left"） */
-    align?: "left" | "center" | "right";
-    /** image の代わりの文字（読み上げ用） */
-    alt?: string;
-    /**
-     * image の表示する幅（px）。既定は画像の大きさ（フォームの幅を超えるときは縮める）。
-     * width か height の片方だけなら縦横比を保つ。height は table・chart では行数（下の height を参照）
-     */
-    width?: number;
-    /** note の種類（既定 "info"）。色とアイコンが変わる */
-    variant?: "info" | "success" | "warning" | "error";
-    /** text / number / password の入力欄の中に付ける前後の文字（"¥"、"件" など）。slider では値の表示に付く */
-    prefix?: string;
-    suffix?: string;
-    /** text / textarea / password の最大文字数。「12 / 100」と表示し、超えるとエラー。tags では 1 つあたり */
-    maxLength?: number;
-    /** 入力欄が空のときの薄い表示。select では未選択の項目として表示し、初期値を未選択（""）にする */
-    placeholder?: string;
     /** 入力欄の下に出す説明 */
     help?: string;
     /** マウスを重ねたときに出す説明（ツールチップ）。ラベルと入力欄に付く */
     tooltip?: string;
-    /** number の範囲と刻み */
-    min?: number;
-    max?: number;
-    step?: number | "any";
-    /** textarea / files の行数。table では表示する行（ui.table の rows と同じ） */
-    rows?: number | readonly unknown[];
-    /** table の列（ui.table の columns と同じ。既定はオブジェクトのキー）。列ごとに編集の可否と検証を指定できる */
-    columns?: (string | FormTableColumn)[];
-    /** table の条件付き書式（ui.table の formats と同じ） */
-    formats?: readonly TableFormat[];
-    /** table で行を選べるようにする（クリックで選択。true は "multiple"） */
-    selectable?: boolean | "single" | "multiple";
-    /**
-     * table のセルをその場で編集できるようにする（列の editable で個別に指定も可）。
-     * 編集した値は検証を通ると元の行オブジェクトに直接書き込まれる。
-     * エラーのあるセルは赤く表示され、エラーが残っていると送信できない
-     */
-    editable?: boolean;
-    /**
-     * table の行の検証（編集できる表）。行全体へのメッセージか { 列のキー: "メッセージ" } を返す。
-     * 表示時と、行のセルが編集されるたびに呼ばれる
-     */
-    validateRow?(row: any, index: number): Record<string, string | null | undefined> | string | null | undefined | void |
-      Promise<Record<string, string | null | undefined> | string | null | undefined | void>;
-    /** table の表示する高さ（行数。既定は 8 行まで）。chart の高さ（1 行 25px として。既定 12）。image の高さ（px） */
-    height?: number;
-    /** chart の項目のグラフ（ui.chart と同じ定義。ExcelChart も可）。ctx.chart(name, spec) で変えられる */
-    chart?: ChartSpec | ExcelChart;
-    /** ファイル系の拡張子（".xlsx" など）。ピッカーとドロップに使う */
-    accept?: string | string[];
-    /** 入力全体が一致すべき正規表現（文字列なら全体一致）。tags では 1 つずつ */
-    pattern?: string | RegExp;
-    /** pattern に一致しないときのメッセージ */
-    patternMessage?: string;
-    /**
-     * この項目の追加の検証。問題があればメッセージを返す（values はすべての項目の値）。
-     * required などの検証が通ったあとに、入力欄を離れたとき（エラー表示中は入力のたび）と送信時に呼ばれる
-     */
-    validate?(value: any, values: FormValues): string | null | undefined | void | Promise<string | null | undefined | void>;
-    /**
-     * ユーザーが値を変えたときに呼ばれる（入力欄を離れたとき・Enter・選択・参照・ドロップ・table の行の選択）。
-     * required などの検証と項目の validate が通ったときだけ呼ばれる（空欄にしたときも、必須でなければ呼ばれる）。
-     * ctx.setValue でほかの項目を埋められる（例: 1 つ目のファイルと同じフォルダにある 2 つ目のファイルを自動で設定）。
-     * setValue で変えた項目の onChange は呼ばれない。ここで起きたエラーはこの項目のエラーとして表示される
-     * （コンソールでは呼び出し元に伝わる）。コンソール・mock では回答で変わった項目について項目の順に呼ばれる
-     */
-    onChange?(value: any, values: FormValues, ctx: FormChangeContext): unknown;
     /**
      * 項目を無効にする（グレーで表示し、入力できない）。関数ならほかの項目の値から決める
      * （例: `disabled: (v) => !v.useMail` でチェックボックスが外れている間は無効）。関数は表示時と値が変わるたびに呼ばれる。
      * 無効の項目は required などの検証も validate もされない（値はそのまま values に入る）。
-     * ctx.setDisabled / setEnabled で変えられる。コンソール・mock では無効の項目は尋ねない
+     * form.setDisabled で変えられる。コンソール・mock では無効の項目は尋ねない
      */
     disabled?: boolean | ((values: FormValues) => boolean);
     /**
      * 項目を隠す。関数ならほかの項目の値から決める（例: `hidden: (v) => v.kind !== "その他"`）。
-     * 隠した項目は検証されない（値はそのまま values に入る）。ctx.setHidden / setVisible で変えられる。
+     * 隠した項目は検証されない（値はそのまま values に入る）。form.setHidden で変えられる。
      * コンソール・mock では隠した項目は尋ねない
      */
     hidden?: boolean | ((values: FormValues) => boolean);
-    /** remember: true のフォームで、この項目を保存しない場合は false（password は保存しない） */
+  }
+
+  /** 値を入力する項目に共通のキー。T は値の型 */
+  interface FormInputBase<T> extends FormFieldBase {
+    /** 初期値（値と同じ型か、各 type の説明にある形） */
+    default?: unknown;
+    /** 入力必須（checkbox / switch はオン必須、checkboxes は 1 つ以上、table は 1 行以上の選択が必須、dateRange は両方） */
+    required?: boolean;
+    /**
+     * この項目の追加の検証。問題があればメッセージを返す（values はすべての項目の値）。
+     * required などの検証が通ったあとに、入力欄を離れたとき（エラー表示中は入力のたび）とボタンを押したときに呼ばれる
+     */
+    validate?(value: T, values: FormValues): string | null | undefined | void | Promise<string | null | undefined | void>;
+    /**
+     * ユーザーが値を変えたときに呼ばれる（入力欄を離れたとき・Enter・選択・参照・ドロップ・table の行の選択）。
+     * required などの検証と項目の validate が通ったときだけ呼ばれる（空欄にしたときも、必須でなければ呼ばれる）。
+     * form.setValue でほかの項目を埋められる（例: 1 つ目のファイルと同じフォルダにある 2 つ目のファイルを自動で設定）。
+     * setValue で変えた項目の onChange は呼ばれない。ここで起きたエラーはこの項目のエラーとして表示される
+     * （コンソールでは呼び出し元に伝わる）。コンソール・mock では回答で変わった項目について項目の順に呼ばれる
+     */
+    onChange?(value: T, values: FormValues, form: FormContext): unknown;
+    /** remember: true のフォームで、この項目を保存しない場合は false（password・table・chart は保存しない） */
     remember?: boolean;
+  }
+
+  /** 1 行の文字の入力（type 省略時）。password は伏せ字。値は string */
+  interface FormTextField extends FormInputBase<string> {
+    type?: "text" | "password";
+    default?: string;
+    /** 入力欄が空のときの薄い表示 */
+    placeholder?: string;
+    /** 入力欄の中に付ける前後の文字（"¥"、"件" など） */
+    prefix?: string;
+    suffix?: string;
+    /** 最大文字数。「12 / 100」と表示し、超えるとエラー */
+    maxLength?: number;
+    /** 入力全体が一致すべき正規表現（文字列なら全体一致） */
+    pattern?: string | RegExp;
+    /** pattern に一致しないときのメッセージ */
+    patternMessage?: string;
+  }
+
+  /** 複数行の文字の入力。値は string */
+  interface FormTextareaField extends FormInputBase<string> {
+    type: "textarea";
+    default?: string;
+    placeholder?: string;
+    maxLength?: number;
+    pattern?: string | RegExp;
+    patternMessage?: string;
+    /** 行数（既定 4） */
+    lines?: number;
+  }
+
+  /** 数値の入力。値は number | null（空欄は null） */
+  interface FormNumberField extends FormInputBase<number | null> {
+    type: "number";
+    default?: number | null;
+    placeholder?: string;
+    prefix?: string;
+    suffix?: string;
+    /** 範囲と刻み */
+    min?: number;
+    max?: number;
+    step?: number | "any";
+  }
+
+  /** スライダー（min〜max、既定 0〜100）。値は number */
+  interface FormSliderField extends FormInputBase<number> {
+    type: "slider";
+    default?: number;
+    min?: number;
+    max?: number;
+    step?: number | "any";
+    /** 値の表示に付ける前後の文字 */
+    prefix?: string;
+    suffix?: string;
+  }
+
+  /**
+   * 日付（date）・年月（month）・時刻（time）。値は date が Date | null（ローカル日付）、month が "YYYY-MM" | null、time が "HH:MM" | null。
+   * default は Date か "YYYY-MM-DD"（month は "YYYY-MM"、time は "HH:MM"）
+   */
+  interface FormDateField extends FormInputBase<any> {
+    type: "date" | "month" | "time";
+    default?: Date | string | null;
+    placeholder?: string;
+  }
+
+  /** 開始日と終了日。値は { from: Date, to: Date } | null。default は { from, to } か [from, to]（Date か "YYYY-MM-DD"） */
+  interface FormDateRangeField extends FormInputBase<{ from: Date; to: Date } | null> {
+    type: "dateRange";
+    default?: { from: Date | string; to: Date | string } | [Date | string, Date | string] | null;
+  }
+
+  /** 選択肢から 1 つを選ぶドロップダウン。値は string（選択肢の value） */
+  interface FormSelectField extends FormInputBase<string> {
+    type: "select";
+    options: FormOption[];
+    default?: string;
+    /** 未選択の項目として表示し、初期値を未選択（""）にする */
+    placeholder?: string;
+  }
+
+  /** 選択肢から 1 つを選ぶラジオボタン。値は string */
+  interface FormRadioField extends FormInputBase<string> {
+    type: "radio";
+    options: FormOption[];
+    default?: string;
+  }
+
+  /** チェックボックス（checkbox）・オン・オフのスイッチ（switch）。値は boolean */
+  interface FormCheckboxField extends FormInputBase<boolean> {
+    type: "checkbox" | "switch";
+    default?: boolean;
+  }
+
+  /** 選択肢の複数選択（チェックボックスを並べる）。値は string[] */
+  interface FormCheckboxesField extends FormInputBase<string[]> {
+    type: "checkboxes";
+    options: FormOption[];
+    default?: string[];
+  }
+
+  /** 選択肢を並べたボタン（radio と同じ値。multiple: true で複数選択、値は string[]） */
+  interface FormSegmentedField extends FormInputBase<any> {
+    type: "segmented";
+    options: FormOption[];
+    multiple?: boolean;
+    default?: string | string[];
+  }
+
+  /** 入力で選択肢を絞り込んで選ぶ欄（allowCustom: true なら選択肢にない入力も値になる）。値は string */
+  interface FormComboboxField extends FormInputBase<string> {
+    type: "combobox";
+    options?: FormOption[];
+    /** 選択肢にない入力も値として受け付ける */
+    allowCustom?: boolean;
+    default?: string;
+    placeholder?: string;
+    pattern?: string | RegExp;
+    patternMessage?: string;
+  }
+
+  /** Enter かカンマで区切って入力する文字列のリスト。値は string[] */
+  interface FormTagsField extends FormInputBase<string[]> {
+    type: "tags";
+    default?: string[];
+    placeholder?: string;
+    /** 1 つあたりの最大文字数 */
+    maxLength?: number;
+    /** 1 つずつが一致すべき正規表現 */
+    pattern?: string | RegExp;
+    patternMessage?: string;
+  }
+
+  /**
+   * ファイル（file）・フォルダ（folder）・保存先（saveFile）を選ぶ欄（参照ボタンとドロップ）。
+   * 値は file / saveFile が FileSystemFileHandle | null、folder が FileSystemDirectoryHandle | null。default はパスかハンドル
+   */
+  interface FormFileField extends FormInputBase<any> {
+    type: "file" | "folder" | "saveFile";
+    default?: PathLike | null;
+    /** 拡張子（".xlsx" など）。ピッカーとドロップに使う */
+    accept?: string | string[];
+    placeholder?: string;
+  }
+
+  /** 複数のファイルを選ぶ欄。値は FileSystemFileHandle[] */
+  interface FormFilesField extends FormInputBase<FileSystemFileHandle[]> {
+    type: "files";
+    default?: PathLike[];
+    accept?: string | string[];
+    placeholder?: string;
+    /** 行数（既定 3） */
+    lines?: number;
+  }
+
+  /**
+   * 表。値は選択した行（元のオブジェクト）の配列（selectable: "single" なら行か null。selectable なしなら値なし。
+   * 編集できる表で selectable なしならすべての行）。default は選択する行（行そのものか番号、配列可）
+   */
+  interface FormTableField extends FormInputBase<any> {
+    type: "table";
+    /** 表示する行（ui.table の rows と同じ） */
+    rows: readonly unknown[];
+    /** 列（ui.table の columns と同じ。既定はオブジェクトのキー）。列ごとに編集の可否と検証を指定できる */
+    columns?: (string | FormTableColumn)[];
+    /** 条件付き書式（ui.table の formats と同じ） */
+    formats?: readonly TableFormat[];
+    /** 行を選べるようにする（クリックで選択。true は "multiple"） */
+    selectable?: boolean | "single" | "multiple";
+    /**
+     * セルをその場で編集できるようにする（列の editable で個別に指定も可）。
+     * 編集した値は検証を通ると元の行オブジェクトに直接書き込まれる。
+     * エラーのあるセルは赤く表示され、エラーが残っているとボタン（validate: false のものを除く）を実行できない
+     */
+    editable?: boolean;
+    /**
+     * 行の検証（編集できる表）。行全体へのメッセージか { 列のキー: "メッセージ" } を返す。
+     * 表示時と、行のセルが編集されるたびに呼ばれる
+     */
+    validateRow?(row: any, index: number): Record<string, string | null | undefined> | string | null | undefined | void |
+      Promise<Record<string, string | null | undefined> | string | null | undefined | void>;
+    /** 表の高さ（px。既定は 8 行分まで） */
+    height?: number;
+  }
+
+  /**
+   * グラフ（ui.chart と同じ定義。ExcelChart も可）。form.chart(name, spec) で変えられる。
+   * 値はなし（editable なガントチャートだけ、すべての行（編集が書き込まれた元のオブジェクト））
+   */
+  interface FormChartField extends FormFieldBase {
+    type: "chart";
+    chart: ChartSpec | ExcelChart;
+    /** グラフの高さ（px。既定 300） */
+    height?: number;
+  }
+
+  /** 入力欄ではなくメッセージの表示（label が見出し）。値はなし。form.setValue で本文を変えられる */
+  interface FormNoteField extends FormFieldBase {
+    type: "note";
+    /** 本文 */
+    text?: string;
+    /** 種類（既定 "info"）。色とアイコンが変わる */
+    kind?: "info" | "success" | "warning" | "error";
+  }
+
+  /**
+   * 画像の表示（label を付けなければフォームの幅いっぱいに置く）。値はなし。form.setValue で画像を差し替えられる
+   */
+  interface FormImageField extends FormFieldBase {
+    type: "image";
+    /**
+     * 画像ファイル（PNG・JPEG・GIF・BMP・WebP・ICO・SVG。パス・ハンドル・File）・バイト列（Uint8Array / ArrayBuffer）・
+     * "https://..." や "data:image/..." の URL
+     */
+    src?: PathLike | Uint8Array | ArrayBuffer | string;
+    /** 置き方（既定 "left"） */
+    align?: "left" | "center" | "right";
+    /** 画像の代わりの文字（読み上げ用） */
+    alt?: string;
+    /** 表示する幅・高さ（px）。既定は画像の大きさ（フォームの幅を超えるときは縮める）。片方だけなら縦横比を保つ */
+    width?: number;
+    height?: number;
   }
 
   /**
@@ -426,7 +584,7 @@ declare global {
 
   /**
    * フォームの右上（ツールバー）のボタン。label なしで icon だけならアイコンのボタン（tooltip が説明）。
-   * 押すと検証せずに入力のままの値で onClick を呼ぶ（進捗・ログの表示はしない。ctx.setValue などで項目を変えられる。
+   * 押すと検証せずに入力のままの値で onClick を呼ぶ（中止ボタンは出さない。form.setValue などで項目を変えられ、form.log はフォームの下に出る。
    * ここで起きたエラーはフォームの下にエラーとして表示される）。menu を付けるとメニューを開くボタンになる。
    * コンソール・mock では「label（なければ tooltip）」でボタンのあとに並び、押したあとはフォームをもう一度尋ねる
    */
@@ -441,14 +599,17 @@ declare global {
     /** メニューの項目。項目は menu を持てない */
     menu?: Omit<FormToolbarButton<V>, "menu" | "variant">[];
     /** 押されたときの処理。menu があれば省略可 */
-    onClick?(values: V, ctx: FormChangeContext): unknown;
+    onClick?(values: V, form: FormContext): unknown;
   }
 
   interface FormValues {
     [name: string]: any;
   }
 
-  /** onSubmit の第 2 引数。ウィンドウ内の進捗・ログ表示 */
+  /**
+   * 開いているフォームへの操作。ボタンの onClick の第 2 引数、項目の onChange の第 3 引数、ツールバーのボタンの onClick の第 2 引数
+   * （慣例で form という名前で受ける）。進捗とログはフォームの下に表示する（コンソールでは進捗表示と出力）
+   */
   interface FormContext {
     /** 中止ボタンが押された（またはウィンドウが閉じられた）か */
     readonly cancelled: boolean;
@@ -464,47 +625,33 @@ declare global {
      * コンソール・mock では表を出力する
      */
     table(name: string, rows: readonly unknown[], columns?: (string | FormTableColumn)[]): void;
-    /** 項目の値を変える（default と同じ形で指定。table は選択する行） */
+    /** 項目の値を変える（default と同じ形で指定。table は選択する行）。変えた項目は検証される（onChange は呼ばれない）。呼び出し元の values の値も変わる */
     setValue(name: string, value: unknown): void;
     /** 項目を無効にする（グレーで表示。false で有効に戻す）。項目の disabled を置き換える */
     setDisabled(name: string, disabled?: boolean): void;
-    /** 項目を有効にする（false で無効に） */
-    setEnabled(name: string, enabled?: boolean): void;
     /** 項目を隠す（false で表示に戻す）。項目の hidden を置き換える */
     setHidden(name: string, hidden?: boolean): void;
-    /** 項目を表示する（false で隠す） */
-    setVisible(name: string, visible?: boolean): void;
     /**
      * chart の項目のグラフを変える。指定したキーだけが置き換わる（{ data: rows } で行だけ差し替え）。ExcelChart なら丸ごと置き換え。
      * コンソール・mock では表を出力する
      */
     chart(name: string, spec: Partial<ChartSpec> | ExcelChart): void;
-    /** ui.withProgress と同じ。進捗をフォーム内に表示し、中止されると onSubmit を終える（onCancel: "break" なら反復が終わるだけ） */
+    /** ui.withProgress と同じ。進捗をフォーム内に表示し、中止されると onClick を終える（onCancel: "break" なら反復が終わるだけ） */
     withProgress<T>(iterable: Iterable<T>, options?: WithProgressOptions<T>): Generator<T, void, undefined>;
     withProgress<T>(iterable: AsyncIterable<T>, options?: WithProgressOptions<T>): AsyncIterableIterator<T>;
   }
 
-  /** 項目の onChange の第 3 引数 */
-  interface FormChangeContext {
-    /** 項目の値を変える（default と同じ形で指定。table は選択する行）。変えた項目は検証される */
-    setValue(name: string, value: unknown): void;
-    /** 項目を無効にする（グレーで表示。false で有効に戻す）。項目の disabled を置き換える */
-    setDisabled(name: string, disabled?: boolean): void;
-    /** 項目を有効にする（false で無効に） */
-    setEnabled(name: string, enabled?: boolean): void;
-    /** 項目を隠す（false で表示に戻す）。項目の hidden を置き換える */
-    setHidden(name: string, hidden?: boolean): void;
-    /** 項目を表示する（false で隠す） */
-    setVisible(name: string, visible?: boolean): void;
-    /** table の項目の行（と列）を入れ替える（選択は解除） */
-    table(name: string, rows: readonly unknown[], columns?: (string | FormTableColumn)[]): void;
-  }
-
   /**
-   * フォームのボタン。押されたボタンは処理が終わるまでスピナーを表示する。
+   * フォームのボタン（フォームの下に並べた順に置く）。押されたボタンは処理が終わるまでスピナーを表示する。
+   * onClick があれば検証してから onClick を実行する（ウィンドウは開いたまま、進捗・ログ・中止ボタンを表示）。
+   * onClick も menu もなければ、検証して閉じ、その値を ui.form が返す。
+   * variant: "primary" のボタン（1 つまで）は Enter でも押される。
    * menu を付けると右に ▼ が付き（スプリットボタン）、メニューの項目もボタンと同じように実行する。
    * onClick なしで menu だけならメニューを開くだけのボタンになる。
-   * コンソール・mock ではメニューの項目は「ボタン ▸ 項目」としてボタンのあとに並ぶ
+   * コンソール・mock では項目のあとにどのボタンを押すか尋ねる（既定は primary のボタン、なければ先頭）。
+   * メニューの項目は「ボタン ▸ 項目」としてボタンのあとに並ぶ
+   * @example
+   * buttons: [{ label: "集計", icon: "play", variant: "primary", onClick(values, form) { ... } }]
    */
   interface FormButton<V extends FormValues = FormValues> {
     label: string;
@@ -512,23 +659,71 @@ declare global {
     icon?: string;
     /** マウスを重ねたときに出す説明（ツールチップ） */
     tooltip?: string;
-    /** 見た目（既定 "default"＝枠線）。"primary" は塗りつぶし、"destructive" は赤（削除など）、"ghost" は枠なし */
+    /**
+     * 見た目（既定 "default"＝枠線）。"primary" は塗りつぶしで、Enter で押されるボタンになる（フォームに 1 つまで）。
+     * "destructive" は赤（削除など）、"ghost" は枠なし
+     */
     variant?: "default" | "primary" | "destructive" | "ghost";
     /** 実行の前に確認するメッセージ（検証が通ったあとに尋ね、「いいえ」ならフォームに戻る） */
     confirm?: string;
     /** メニューの項目（スプリットボタン）。項目は menu を持てない */
     menu?: Omit<FormButton<V>, "menu">[];
-    /** 押されたときの処理。onSubmit と同じく、出力ファイルを返すと「フォルダを開く」ボタンを出す。menu があれば省略可 */
-    onClick?(values: V, ctx: FormContext): unknown;
+    /**
+     * 押されたときの処理。ウィンドウは開いたままで、進捗・ログ・中止ボタンを表示する。
+     * 出力ファイル（パス・ハンドル、配列可）を返すと完了後に「フォルダを開く」ボタンを出す。
+     * ここで起きたエラーはウィンドウに表示される（コンソールでは呼び出し元に伝わる）。
+     * 省略すると、押したら検証して閉じるボタンになる（menu があればメニューを開くだけのボタン）
+     */
+    onClick?(values: V, form: FormContext): unknown;
     /** false なら検証せずに入力のままの値で実行する（読み込み・クリアなど）。既定 true */
     validate?: boolean;
     /** true なら onClick が正常に終わったらフォームを閉じる（ui.form はその値を返す） */
     close?: boolean;
   }
 
-  interface FormOptions<V extends FormValues = FormValues> {
-    /** ウィンドウのタイトル（既定は @title → スクリプト名） */
+  /** ウィンドウのオプション（ui.form・ui.forms・ui.table・ui.chart・app.open で共通） */
+  interface WindowOptions {
+    /** ウィンドウのタイトル（既定は @title → スクリプト名。グラフはその title が先） */
     title?: string;
+    /**
+     * クライアント領域の幅・高さ（px）。既定は画面ごと（フォームは項目数から、表は 960 × 600、グラフは 900 × 560）。
+     * titleBar: "custom" ならタイトルバーを除いた大きさ
+     */
+    width?: number;
+    height?: number;
+    /** false にするとウィンドウの大きさを固定する（枠のドラッグ・最大化ができない）。既定は true */
+    resizable?: boolean;
+    /**
+     * "custom" にすると OS のタイトルバーを隠し、ページの上端に自前のタイトルバー（icon とタイトル、最小化・最大化・閉じるボタン）を表示する。
+     * 既定は "system"（OS のタイトルバー）
+     */
+    titleBar?: "system" | "custom";
+    /** 自前のタイトルバーでタイトルの前に出す Font Awesome のアイコン（"table" や "fa-regular fa-calendar"）。titleBar が "system" なら無視 */
+    icon?: string;
+  }
+
+  /** 組み込みの画面（ui.form・ui.forms・ui.table・ui.chart）の見た目。コンソール・モックでは無視 */
+  interface PageLooks {
+    /**
+     * アクセントカラー（primary のボタン・タブ・フォーカス枠・チェックボックス・表の選択行・タイトルバーのアイコン）。
+     * "#c42b1c" や "seagreen" のような CSS の色で、ライト・ダークの両方に使う。{ light, dark } で配色ごとに指定できる（省いた側は既定の色）。
+     * ボタンの文字色（黒か白）・ホバー色・選択行の色は指定した色から決める
+     */
+    accent?: string | { light?: string; dark?: string };
+    /**
+     * 背景色（ページとタイトルバーの地の色）。"#fff8e1" や "aliceblue" のような CSS の色で、ライト・ダークの両方に使う。
+     * { light, dark } で配色ごとに指定できる（省いた側は既定の色）。暗い背景色なら文字・入力欄・枠線の色もダークの配色に
+     * （ダークの配色で明るい背景色ならライトの配色に）切り替える
+     */
+    background?: string | { light?: string; dark?: string };
+    /**
+     * 角丸の大きさ（ボタン・入力欄・タブ・表などの角）。ピクセル数か "none"（0）・"small"（4）・"medium"（6。既定）・
+     * "large"（10）・"full"（ボタンと入力欄を丸く。表などの枠は 10 まで）
+     */
+    radius?: number | "none" | "small" | "medium" | "large" | "full";
+  }
+
+  interface FormOptions<V extends FormValues = FormValues> extends WindowOptions, PageLooks {
     /** 項目の上に出す説明 */
     description?: string;
     /** 項目（tabs があればタブの上に常に表示する項目）。{ group, fields } で見出し付きのグループにまとめられる */
@@ -543,61 +738,22 @@ declare global {
      * コンソールではタブごとに見出しを出して順に尋ねる
      */
     tabs?: { label: string; icon?: string; fields: (FormField | FormGroup | FormRow)[] }[];
-    /** 送信ボタンの文字（既定 "OK"）。false で送信ボタンを出さない（buttons があるときだけ） */
-    submit?: string | false;
-    /** 送信ボタンの Font Awesome のアイコン（FormField の icon と同じ） */
-    submitIcon?: string;
-    /** 自前のタイトルバー（titleBar: "custom"）でタイトルの前に出す Font Awesome のアイコン（FormField の icon と同じ）。titleBar が "system" なら無視 */
-    icon?: string;
     /**
-     * 送信ボタンの左に並べるボタン。押すと onClick を onSubmit と同じように実行する（進捗・ログ・中止。ウィンドウは開いたまま）。
-     * コンソールでは項目のあとにどのボタンを押すか尋ねる
+     * フォームの下に並べるボタン（FormButton）。省略すると「OK」ボタン 1 つ（押すと検証して閉じ、値を返す）。
+     * Enter で押されるのは variant: "primary" のボタン（1 つまで）
      */
     buttons?: FormButton<V>[];
     /**
      * 追加の検証。問題があれば { 項目名: "メッセージ" } か、全体へのメッセージ（文字列）を返す。
-     * 項目の検証（required / pattern / min / max / ファイルの存在 / 項目の validate）が通ったあと、送信時だけ呼ばれる。
+     * 項目の検証（required / pattern / min / max / ファイルの存在 / 項目の validate）が通ったあと、ボタンを押したときだけ呼ばれる（validate: false のボタンを除く）。
      * 項目をまたぐ検証に使う（項目の検証は入力中にも行われる）
      */
     validate?(values: V): Record<string, string | null | undefined> | string | null | undefined | void |
       Promise<Record<string, string | null | undefined> | string | null | undefined | void>;
-    /**
-     * 送信後に実行する処理。ウィンドウは開いたままで、進捗・ログ・中止ボタンを表示する。
-     * 出力ファイル（パス・ハンドル、配列可）を返すと完了後に「フォルダを開く」ボタンを出す。
-     * ここで起きたエラーはウィンドウに表示される（コンソールでは呼び出し元に伝わる）
-     */
-    onSubmit?(values: V, ctx: FormContext): unknown;
     /** 前回の値を %APPDATA%\xljs\<スクリプト名>.json に保存して次回の初期値にする */
     remember?: boolean;
     /** remember の保存キー（既定は title）。同じスクリプトで複数のフォームを区別する */
     id?: string;
-    /** ウィンドウの大きさ（既定は項目数から決める） */
-    width?: number;
-    height?: number;
-    /** false にするとウィンドウの大きさを固定する（枠のドラッグ・最大化ができない）。既定は true */
-    resizable?: boolean;
-    /**
-     * "custom" にすると OS のタイトルバーを隠し、ページの上端に自前のタイトルバー（icon とタイトル、最小化・最大化・閉じるボタン）を表示する。
-     * width / height はタイトルバーを除いた大きさ。既定は "system"（OS のタイトルバー）
-     */
-    titleBar?: "system" | "custom";
-    /**
-     * アクセントカラー（送信ボタン・タブ・フォーカス枠・チェックボックス・表の選択行・タイトルバーのアイコン）。
-     * "#c42b1c" や "seagreen" のような CSS の色で、ライト・ダークの両方に使う。{ light, dark } で配色ごとに指定できる（省いた側は既定の色）。
-     * ボタンの文字色（黒か白）・ホバー色・選択行の色は指定した色から決める。コンソール・モックでは無視
-     */
-    accent?: string | { light?: string; dark?: string };
-    /**
-     * 背景色（ページとタイトルバーの地の色）。"#fff8e1" や "aliceblue" のような CSS の色で、ライト・ダークの両方に使う。
-     * { light, dark } で配色ごとに指定できる（省いた側は既定の色）。暗い背景色なら文字・入力欄・枠線の色もダークの配色に
-     * （ダークの配色で明るい背景色ならライトの配色に）切り替える。コンソール・モックでは無視
-     */
-    background?: string | { light?: string; dark?: string };
-    /**
-     * 角丸の大きさ（ボタン・入力欄・タブ・表などの角）。ピクセル数か "none"（0）・"small"（4）・"medium"（6。既定）・
-     * "large"（10）・"full"（ボタンと入力欄を丸く。表などの枠は 10 まで）。コンソール・モックでは無視
-     */
-    radius?: number | "none" | "small" | "medium" | "large" | "full";
   }
 
   /** ui.forms でまとめるフォーム */
@@ -608,9 +764,7 @@ declare global {
     icon?: string;
   }
 
-  interface FormsOptions {
-    /** ウィンドウのタイトル（既定は @title → スクリプト名） */
-    title?: string;
+  interface FormsOptions extends WindowOptions, PageLooks {
     /** まとめるフォーム。各フォームの titleBar / icon / resizable は無視する（ウィンドウはこのオプションのもの） */
     forms: FormsItem[];
     /** サイドメニューの位置（既定 "left"） */
@@ -625,19 +779,6 @@ declare global {
      * （フォームの width / height、なければ項目数から）にウィンドウを合わせる（width / height は無視。最大化中は変えない）
      */
     size?: "fixed" | "each";
-    /** size: "fixed" のウィンドウの大きさ（サイドメニューを含む） */
-    width?: number;
-    height?: number;
-    /** false にするとウィンドウの大きさを固定する */
-    resizable?: boolean;
-    /** FormOptions と同じ。自前のタイトルバー */
-    titleBar?: "system" | "custom";
-    /** 自前のタイトルバーのアイコン */
-    icon?: string;
-    /** FormOptions と同じ。サイドメニューと、指定のないフォームに使う */
-    accent?: string | { light?: string; dark?: string };
-    background?: string | { light?: string; dark?: string };
-    radius?: number | "none" | "small" | "medium" | "large" | "full";
   }
 
   // ------------------------------------------------------------------ ui.table
@@ -649,6 +790,14 @@ declare global {
     label?: string;
     /** 列幅（px）。既定は内容から決める（フォームの表では最初に表示したときの幅のまま、並べ替えても変わらない） */
     width?: number;
+    /**
+     * セルの表示形式（Excel の書式。`"#,##0\"円\""`、`"0.0%"`、`"yyyy/m/d"`、`"#,##0;[赤]-#,##0"`、`"@\" 様\""` など）。
+     * 数値と日付（文字列は 4 つ目か `@` の区画があるときだけ）を書式どおりに表示し、`[赤]`・`[Red]` の色も付ける。
+     * 変わるのは表示だけで、並べ替え・絞り込み・コピー・フォームの値はもとの値のまま。
+     * フォームの表の編集できるセル（type が text と number）は、入力中は書式を付けずにもとの値を表示する（Excel と同じ）。
+     * ui.table の［Excel で保存］では列の表示形式として保存する
+     */
+    format?: string;
   }
 
   /**
@@ -739,8 +888,7 @@ declare global {
     validate?(value: any, row: any, index: number): string | null | undefined | void | Promise<string | null | undefined | void>;
   }
 
-  interface TableOptions {
-    title?: string;
+  interface TableOptions extends WindowOptions, PageLooks {
     /**
      * 表示する列と順序。既定はオブジェクトのキー（配列の行なら A, B, C…）。
      * 配列の行に文字列を指定すると、その位置の列の見出しになる
@@ -748,17 +896,6 @@ declare global {
     columns?: (string | TableColumn)[];
     /** 条件付き書式 */
     formats?: readonly TableFormat[];
-    width?: number;
-    height?: number;
-    /** false にするとウィンドウの大きさを固定する。既定は true */
-    resizable?: boolean;
-    /**
-     * "custom" にすると OS のタイトルバーを隠し、ページの上端に自前のタイトルバー（icon とタイトル、最小化・最大化・閉じるボタン）を表示する。
-     * width / height はタイトルバーを除いた大きさ。既定は "system"（OS のタイトルバー）
-     */
-    titleBar?: "system" | "custom";
-    /** 自前のタイトルバーでタイトルの前に出す Font Awesome のアイコン（FormField の icon と同じ）。titleBar が "system" なら無視 */
-    icon?: string;
     /**
      * 行（セル）をダブルクリックしたときに呼ばれる。ファイルを開く・メッセージを出すなどに使う。
      * 指定すると selectable: "single" でもダブルクリックで OK にはならない。
@@ -792,6 +929,8 @@ declare global {
     /** ウィンドウが閉じられると解決する（コンソールではすぐ解決） */
     readonly closed: Promise<void>;
     close(): void;
+    /** 表示する行（と列）を差し替える（並べ替え・絞り込みは解除）。コンソール・mock では表をもう一度出力する */
+    update(rows: Iterable<unknown>, columns?: (string | TableColumn)[]): this;
   }
 
   // ------------------------------------------------------------------ ui.chart
@@ -804,15 +943,26 @@ declare global {
 
   /**
    * グラフの定義。ui.chart・フォームの chart 項目・画面の xljs.chart で共通。
-   * data は行オブジェクト（ui.table や sheet.rows() と同じ形。配列の行なら列は位置）で、列はキー名で指定する。
+   * data は行オブジェクト（ui.table や sheet.toRowObjects() と同じ形。配列の行なら列は位置）で、列はキー名で指定する。
    * 日付は Date（ローカルの日時）。関数（onClick / onChange 以外）は画面に渡せないので使えない
    */
-  interface ChartSpec {
-    /** 既定 "column" */
-    type?: ChartType;
+  type ChartSpec = SeriesChartSpec | GanttChartSpec;
+
+  /** グラフの定義に共通のキー */
+  interface ChartSpecBase {
     data: readonly unknown[];
     title?: string;
     subtitle?: string;
+    /** 点・棒・扇・作業がクリックされたとき（row は data の元の要素。series は系列の名前） */
+    onClick?(row: any, info: { index: number; series: string | null }): unknown;
+    /** ライブラリのオプション（AgChartOptions / Frappe Gantt の options）に重ねる値。JSON で表せるもののみ */
+    options?: Record<string, unknown>;
+  }
+
+  /** 棒・折れ線・面・散布図・バブル・ヒストグラム・円・ドーナツ（AG Charts） */
+  interface SeriesChartSpec extends ChartSpecBase {
+    /** 既定 "column" */
+    type?: Exclude<ChartType, "gantt">;
     /** 分類・X 軸の列（既定は先頭の列）。円・ドーナツでは扇の名前 */
     x?: string | number;
     /**
@@ -835,7 +985,11 @@ declare global {
     labels?: boolean;
     /** histogram の階級の数 */
     bins?: number;
-    // ---- gantt（列の既定はその名前の列。なければ 名前/作業、開始/開始日、終了/終了日、進捗、前提 の列）
+  }
+
+  /** ガントチャート（Frappe Gantt）。列の既定はその名前の列（なければ 名前/作業、開始/開始日、終了/終了日、進捗、前提 の列） */
+  interface GanttChartSpec extends ChartSpecBase {
+    type: "gantt";
     /** 作業名の列（既定 "name"。なければ先頭の列） */
     name?: string | number;
     /** 開始日の列（Date、"2026-04-01"、"2026/4/1 9:00"、Excel のシリアル値） */
@@ -883,13 +1037,8 @@ declare global {
       /** 実績の線の色（既定 "#ED7D31"） */
       actualColor?: string;
     };
-    // ---- 共通
-    /** 点・棒・扇・作業がクリックされたとき（row は data の元の要素。series は系列の名前） */
-    onClick?(row: any, info: { index: number; series: string | null }): unknown;
     /** ガントチャートで作業の日付・進捗が変えられたとき（row には書き込み済み） */
     onChange?(row: any, changes: { start?: Date; end?: Date; progress?: number }, index: number): unknown;
-    /** ライブラリのオプション（AgChartOptions / Frappe Gantt の options）に重ねる値。JSON で表せるもののみ */
-    options?: Record<string, unknown>;
   }
 
   interface ChartSeries {
@@ -918,16 +1067,8 @@ declare global {
     log?: boolean;
   }
 
-  interface ChartWindowOptions {
-    /** ウィンドウのタイトル（既定はグラフの title → @title → スクリプト名） */
-    title?: string;
-    /** クライアント領域の幅・高さ（既定 900 x 560） */
-    width?: number;
-    height?: number;
-    resizable?: boolean;
-    titleBar?: "system" | "custom";
-    icon?: string;
-  }
+  /** ui.chart のウィンドウのオプション（WindowOptions と見た目） */
+  interface ChartWindowOptions extends WindowOptions, PageLooks {}
 
   /** グラフのウィンドウ */
   interface ChartView {
@@ -961,16 +1102,11 @@ declare global {
 
   // ------------------------------------------------------------------ app (HTML windows)
 
-  interface AppWindowOptions {
+  interface AppWindowOptions extends WindowOptions {
     /** 表示する HTML（スクリプトのフォルダからの相対パス）。@html のファイルか @assets のフォルダ内に置く。省略すると空のページ */
     html?: string;
     /** タイトル。既定は @title → スクリプト名 */
     title?: string;
-    /** クライアント領域の幅・高さ（論理ピクセル） */
-    width?: number;
-    height?: number;
-    /** false にするとウィンドウの大きさを固定する（枠のドラッグ・最大化ができない）。既定は true */
-    resizable?: boolean;
     /**
      * "custom" にすると OS のタイトルバーを隠し、ページの <body> の先頭に自前のタイトルバー（icon とタイトル、最小化・最大化・閉じるボタン）を差し込む。
      * ページに data-xljs-titlebar 属性の要素があれば差し込まずにそれをタイトルバーにする（ドラッグで移動。中の data-xljs-window="minimize" / "maximize" / "close" のボタンでウィンドウを操作）。
@@ -1124,15 +1260,14 @@ declare global {
     readText(encoding?: Encoding): string;
     readBytes(): ArrayBuffer;
     /** 既定 "utf8"（.csv / .tsv は Excel 向けに "utf8bom"） */
-    writeText(text: string, encoding?: Encoding): this;
-    appendText(text: string, encoding?: Encoding): this;
-    writeBytes(data: ArrayBuffer | ArrayBufferView): this;
+    /** 既定 "utf8"（.csv / .tsv は Excel 向けに "utf8bom"）。{ append: true } で追記 */
+    writeText(text: string, options?: Encoding | WriteTextOptions): this;
+    writeBytes(data: ArrayBuffer | ArrayBufferView | string): this;
   }
 
   interface WalkOptions {
     /** 対象パターン。"/" を含まないパターンは任意の階層のファイル名に一致（大文字小文字無視） */
     glob?: string | string[];
-    include?: string | string[];
     /** 除外パターン。フォルダが一致するとその中も除外 */
     exclude?: string | string[];
     /** フォルダも返す（既定 false） */
@@ -1403,9 +1538,8 @@ declare global {
     isDirectory(path: PathLike): boolean;
     stat(path: PathLike): FileStat | null;
     readText(path: PathLike, encoding?: Encoding): string;
-    /** 既定 "utf8"（.csv / .tsv は Excel 向けに "utf8bom"） */
-    writeText(path: PathLike, text: string, encoding?: Encoding): void;
-    appendText(path: PathLike, text: string, encoding?: Encoding): void;
+    /** 既定 "utf8"（.csv / .tsv は Excel 向けに "utf8bom"）。{ append: true } で追記（BOM はファイルを作るときだけ書く） */
+    writeText(path: PathLike, text: string, options?: Encoding | WriteTextOptions): void;
     readBytes(path: PathLike): ArrayBuffer;
     writeBytes(path: PathLike, data: ArrayBuffer | ArrayBufferView | string): void;
     /** JSON ファイルを読む（BOM・CP932 も自動判定） */
@@ -1416,15 +1550,14 @@ declare global {
     readJSONL<T = any>(src: PathLike | Blob, options?: JsonReadOptions): T[];
     /** 配列を JSON Lines で書き出す */
     writeJSONL(dest: PathLike, rows: Iterable<unknown>, options?: JsonWriteOptions): void;
-    /** 直下の名前一覧（既定では隠しファイル・システムファイルを除く） */
-    list(path?: PathLike, options?: ListOptions): string[];
+    /** 直下のファイルとフォルダのハンドル（dir.list() と同じ。既定では隠しファイル・システムファイルを除く。名前だけなら .map((h) => h.name)） */
+    list(path?: PathLike, options?: ListOptions): (FileSystemFileHandle | FileSystemDirectoryHandle)[];
+    /** サブフォルダを含めて探す。options はパターン（"*.xlsx"）か WalkOptions。fs.walk(".", "*.csv") でカレントフォルダから */
     walk(path: PathLike, options?: WalkOptions | string | string[]): WalkResult<FileSystemFileHandle>;
-    /** カレントフォルダ（または cwd）からの glob */
-    glob(pattern: string, options?: { cwd?: PathLike; exclude?: string | string[]; hidden?: boolean }): FileSystemFileHandle[];
     mkdir(path: PathLike): void;
     remove(path: PathLike, options?: { recursive?: boolean }): void;
+    /** 名前の変更・移動（別のフォルダへのパスも可） */
     rename(from: PathLike, to: PathLike): void;
-    move(from: PathLike, to: PathLike): void;
     copy(from: PathLike, to: PathLike): void;
     cwd(): string;
     chdir(path: PathLike): void;
@@ -1438,6 +1571,12 @@ declare global {
     encoding?: Encoding;
     /** ISO 形式の日時文字列を Date に戻す（既定 false） */
     dates?: boolean;
+  }
+  interface WriteTextOptions {
+    /** 文字コード（既定 "utf8"。.csv / .tsv は "utf8bom"） */
+    encoding?: Encoding;
+    /** 追記する */
+    append?: boolean;
   }
   interface JsonWriteOptions {
     /** インデント（既定 2。JSON Lines では無視） */
@@ -1453,23 +1592,16 @@ declare global {
   interface Shell {
     /** エクスプローラーでファイルを選択した状態で表示する（複数可。フォルダが違えばフォルダごとに開く） */
     showItemInFolder(...items: (PathLike | PathLike[])[]): void;
-    /** showItemInFolder と同じ */
-    showInFolder(...items: (PathLike | PathLike[])[]): void;
-    /** ファイル・フォルダを既定のアプリで開く */
-    openPath(target: PathLike): void;
-    /** URL を既定のブラウザで開く */
-    openExternal(url: string): void;
-    /** URL なら openExternal、それ以外は openPath */
+    /** ファイル・フォルダを既定のアプリで開く。URL（"https://..."）なら既定のブラウザで開く */
     open(target: PathLike): void;
     /**
      * ショートカット（.lnk）を作る・編集する。target が URL なら .url（インターネットショートカット）。
      * 名前が .lnk / .url で終わらなければ付け足す。書いたファイルのパスを返す（失敗は例外）。
-     * operation: "create"（既定。指定した項目だけで作り直す）、"update"（既存のショートカットの指定した項目だけ変える）、
+     * options.mode: "create"（既定。指定した項目だけで作り直す）、"update"（既存のショートカットの指定した項目だけ変える）、
      * "replace"（既存のショートカットを作り直す）
      * @example shell.writeShortcutLink(path.join(fs.knownFolder("desktop"), "売上"), { target: "\\\\server\\共有\\売上.xlsx" })
      */
-    writeShortcutLink(path: PathLike, options: ShortcutOptions): string;
-    writeShortcutLink(path: PathLike, operation: "create" | "update" | "replace", options: ShortcutOptions): string;
+    writeShortcutLink(path: PathLike, options: ShortcutOptions & { mode?: "create" | "update" | "replace" }): string;
     /** ショートカット（.lnk / .url）を読む。リンク先は target（target と icon の環境変数は展開済み） */
     readShortcutLink(path: PathLike): ShortcutDetails;
     /**
@@ -1820,6 +1952,10 @@ declare global {
     encoding?: Encoding;
     append?: boolean;
   }
+  /**
+   * 見出しをキーにした 1 行分のデータ（{ 月: "4月", 売上: 1200 }）。`sheet.toRowObjects()`・`csv.read()` が返し、
+   * `sheet.write()`・`csv.write()`・`ui.table()`・`db.insert()` に渡せる。シートの行そのもの（高さ・非表示・挿入・削除）は `sheet.rows(5)`
+   */
   interface Row {
     [column: string]: any;
   }
@@ -2002,7 +2138,7 @@ declare global {
   }
   const sqlite: Sqlite;
 
-  // ------------------------------------------------------------------ workbooks
+  // ------------------------------------------------------------------ excel
 
   type CellValue = number | string | boolean | Date | null;
 
@@ -2033,61 +2169,48 @@ declare global {
     diagonalDown?: BorderSide;
   }
 
-  interface FontSpec {
-    name?: string;
-    size?: number;
+  /**
+   * セルの書式（setStyle に渡す形、getStyle が返す形）。指定した項目だけが既存の書式に重なる。
+   * @example sheet.setStyle("A1:D1", { bold: true, background: "#DDEBF7", align: "center", border: "thin" })
+   */
+  interface CellStyle {
+    /** 太字・斜体・取り消し線 */
     bold?: boolean;
     italic?: boolean;
-    /** true / "single" / "double" / "none" */
-    underline?: boolean | "single" | "double" | "singleAccounting" | "doubleAccounting" | "none";
     strike?: boolean;
+    /** 下線（true は "single"） */
+    underline?: boolean | "single" | "double" | "singleAccounting" | "doubleAccounting" | "none";
+    /** 文字の色 */
     color?: Color;
+    /** 文字の大きさ（pt）とフォント名 */
+    fontSize?: number;
+    fontName?: string;
+    /** 上付き・下付き */
     vertAlign?: "superscript" | "subscript" | "baseline";
-  }
-
-  interface AlignmentSpec {
-    horizontal?: "general" | "left" | "center" | "right" | "fill" | "justify" | "centerContinuous" | "distributed";
-    vertical?: "top" | "center" | "middle" | "bottom" | "justify" | "distributed";
+    /** 塗りつぶしの色。null または "none" で塗りなし */
+    background?: Color | null;
+    /** "thin" などで全セルの上下左右、または辺ごとの指定 */
+    border?: BorderSide | BorderSpec;
+    /** 横位置 */
+    align?: "general" | "left" | "center" | "right" | "fill" | "justify" | "centerContinuous" | "distributed";
+    /** 縦位置 */
+    valign?: "top" | "center" | "middle" | "bottom" | "justify" | "distributed";
     /** 折り返して全体を表示 */
     wrap?: boolean;
     /** 縮小して全体を表示 */
     shrink?: boolean;
+    /** インデント */
     indent?: number;
     /** 文字の角度（-90〜90、255 で縦書き） */
     rotation?: number;
-  }
-
-  /**
-   * セルの書式。指定した項目だけが既存の書式に上書きされる。
-   * 省略形: bold, italic, underline, strike, color（文字色）, fontSize, fontName,
-   * background（= fill）, align, valign, wrap, format（= numberFormat）
-   */
-  interface CellStyle {
-    font?: FontSpec;
-    /** 塗りつぶしの色。null または "none" で塗りなし */
-    fill?: Color | { color: Color } | null;
-    /** "thin" などで全セルの上下左右、または辺ごとの指定 */
-    border?: BorderSide | BorderSpec;
-    alignment?: AlignmentSpec;
     /**
      * "#,##0"、"yyyy/m/d"、"0.0%" などの表示形式、または組み込み番号。"General" で標準に戻す。
      * 漢数字の `[DBNum1]G/標準`（一万二千三百四十五）・`[DBNum2]`（壱萬弐阡参百四拾伍）・`[DBNum3]`（全角数字）も `text` と印刷に反映する
      * （"G/標準" は "General" として保存する）
      */
-    numberFormat?: string | number;
-    protection?: { locked?: boolean };
-    bold?: boolean;
-    italic?: boolean;
-    underline?: FontSpec["underline"];
-    strike?: boolean;
-    color?: Color;
-    fontSize?: number;
-    fontName?: string;
-    background?: Color | null;
-    align?: AlignmentSpec["horizontal"];
-    valign?: AlignmentSpec["vertical"];
-    wrap?: boolean;
     format?: string | number;
+    /** シートの保護でセルをロックするか */
+    locked?: boolean;
   }
 
   interface StyleOptions {
@@ -2098,18 +2221,126 @@ declare global {
   interface Range {
     readonly address: string;
     readonly sheet: Worksheet;
-    style(style: CellStyle, options?: StyleOptions): this;
-    font(font: FontSpec): this;
-    fill(color: Color | null): this;
-    border(border: BorderSide | BorderSpec): this;
-    align(horizontal?: AlignmentSpec["horizontal"], vertical?: AlignmentSpec["vertical"]): this;
-    numberFormat(format: string | number): this;
+    /** 範囲のすべてのセルに書式を付ける（既存の書式に重ねる。options.replace で置き換え） */
+    setStyle(style: CellStyle, options?: StyleOptions): this;
+    /** 範囲の左上のセルの書式（setStyle に渡せる形） */
+    getStyle(): CellStyle;
     merge(): this;
     unmerge(): this;
-    /** 範囲の値（2 次元配列）。代入すると左上から書き込む */
+    /** 範囲の値（2 次元配列）。代入すると左上から書き込む。結合セルは、読むとどの位置も左上のセルの値で、書くのは左上の位置の値だけ */
     values: CellValue[][];
+    /** 範囲の中で what に一致する最初のセル（なければ null）。詳しくは Worksheet.find */
+    find(what: FindTarget, options?: FindOptions): Cell | null;
+    /** 範囲の中で what に一致するすべてのセル。詳しくは Worksheet.find */
+    findAll(what: FindTarget, options?: FindOptions): Cell[];
   }
 
+  /**
+   * `find()`・`findAll()` で探すもの。
+   *
+   * - 文字列: セルの文字と比べる（既定はセル全体の一致で、全角半角・大文字小文字・空白と改行の違いは区別しない）
+   * - `RegExp`: セルの文字に当てる（全角は半角にしてから。`/^\d+月$/` は「４月」にも一致）
+   * - 数値・`Date`・真偽値: セルの値と比べる
+   * - 関数: 値のあるセルごとに呼ばれ、true を返したセルが一致
+   *
+   * 文字列と `RegExp` は、数値・日付のセルを表示されている文字（"1,200"・"2026/4/1"）で比べる（数値は "1200" でも一致）
+   */
+  type FindTarget = string | number | boolean | Date | RegExp | ((cell: Cell) => boolean);
+
+  interface FindOptions {
+    /** 文字列の一致のしかた。"whole"（既定）: セル全体、"partial": セルの一部 */
+    match?: "whole" | "partial";
+    /** 全角半角・大文字小文字・空白（改行も）の違いを区別する（既定 false）。RegExp はセルの文字にそのまま当てる */
+    strict?: boolean;
+    /** 非表示の行・列（フィルターで隠れた行も）のセルを探さない（既定 false） */
+    visibleOnly?: boolean;
+    /** 探す順。"rows"（既定）: 行ごとに左から、"columns": 列ごとに上から */
+    order?: "rows" | "columns";
+  }
+
+  /**
+   * 行全体（`sheet.rows(5)`・`sheet.rows("2:4")`。VBA の `Rows("2:4")`）。`address` は "2:4"（1 行でも "5:5"）。
+   * `setStyle` は行そのものの書式になる: いまあるセルに付き、あとから書いたセルにも付く。`getStyle()` は先頭の行の A 列のセルの書式。
+   * `values` は先頭の列から、これらの行の最終列（`lastColumn()`）まで
+   *
+   *     sheet.rows(1).setStyle({ bold: true, background: "#DDEBF7" });
+   *     sheet.rows(1).height = 24;
+   *     sheet.rows("3:5").hidden = true;
+   *     sheet.rows(1).values[0];          // 見出しの行の値（["品名", "数量", "単価"]）
+   */
+  interface RowRange extends Range {
+    /** 行の高さ（ポイント）。読むと先頭の行の高さ（高さを変えていない行はシートの既定の高さ）、代入するとすべての行に設定する */
+    height: number;
+    /** 行を非表示にするか（Excel の「非表示」）。読むと先頭の行、代入するとすべての行に設定する。非表示の行は `SUBTOTAL(109, ...)` の計算から外れる */
+    hidden: boolean;
+    /**
+     * 先頭の行の前に count 行を挿入する（Excel の「行の挿入」。既定はこの範囲の行数: `rows(5)` なら 1 行、`rows("2:4")` なら 3 行）。
+     * Excel と同じく、ずれたセルを参照する数式（ほかのシートの数式も。絶対参照の `$B$5` も）・名前の定義・印刷範囲・入力規則・条件付き書式・
+     * テーブル・グラフ・スパークライン・ピボットテーブルの元データ・フォームコントロールの参照も付いてくる。
+     * 範囲の途中に挿入すると範囲が広がる（`=SUM(B2:B9)` に 5 行目で挿入すると `=SUM(B2:B10)`）。
+     * 挿入した行は上の行（1 行目なら下の行）の書式と高さを引き継ぐ。
+     * 配列数式・ピボットテーブルを分ける挿入と、シートの外に値を押し出す挿入はエラー
+     *
+     *     sheet.rows(5).insert();       // 5 行目の前に 1 行
+     *     sheet.rows(2).insert(3);      // 2〜4 行目に空の 3 行
+     */
+    insert(count?: number): this;
+    /**
+     * これらの行を削除して下の行を詰める（Excel の「行の削除」）。
+     * 参照の付き方は insert と同じで、範囲の一部を削除すると範囲が縮み（`=SUM(B2:B9)` から 5 行目を削除すると `=SUM(B2:B8)`）、
+     * 削除したセルだけを参照していた数式は `#REF!` になる。削除した行にあった結合・入力規則・条件付き書式・メモ・図形もなくなる。
+     * テーブルの見出し行だけの削除と、配列数式・ピボットテーブルの一部の削除はエラー
+     *
+     *     sheet.rows("3:5").delete();
+     */
+    delete(): void;
+    /** 高さの指定を外す。Excel で開くと、内容（折り返した文字・フォントの大きさ）に合わせた高さになる（Excel の「行の高さの自動調整」） */
+    autoFit(): this;
+    /**
+     * これらの行の最終列: 値か数式のある最後の列の番号（なければ 0）。VBA の `Cells(5, Columns.Count).End(xlToLeft).Column`。
+     * 数えるセルは options で変えられる（Worksheet.lastRow を参照）
+     */
+    lastColumn(options?: LastCellOptions): number;
+  }
+
+  /**
+   * 列全体（`sheet.columns("C")`・`sheet.columns(3)`・`sheet.columns("A:C")`。VBA の `Columns("A:C")`）。`address` は "A:C"（1 列でも "C:C"）。
+   * `setStyle` は列そのものの書式になる: いまあるセルに付き、あとから書いたセルにも付く。`getStyle()` は先頭の列の 1 行目のセルの書式。
+   * `values` は 1 行目から、これらの列の最終行（`lastRow()`）まで
+   *
+   *     sheet.columns("C").setStyle({ format: "#,##0" });
+   *     sheet.columns("A").width = 20;
+   *     sheet.columns("D:E").hidden = true;
+   *     const last = sheet.columns("A").lastRow(); // A 列の最終行
+   */
+  interface ColumnRange extends Range {
+    /** 列の幅（半角の文字数）。読むと先頭の列の幅、代入するとすべての列に設定する */
+    width: number;
+    /** 列を非表示にするか（Excel の「非表示」）。読むと先頭の列、代入するとすべての列に設定する */
+    hidden: boolean;
+    /**
+     * 先頭の列の前に count 列を挿入する（既定はこの範囲の列数）。参照の付き方は RowRange.insert と同じ。
+     * 挿入した列は左の列（A 列なら右の列）の書式と幅を引き継ぐ。テーブルの途中に挿入すると、列は「列1」のような名前でテーブルに加わる
+     */
+    insert(count?: number): this;
+    /** これらの列を削除して右の列を詰める。参照の付き方は RowRange.delete と同じ。テーブルの列も削除される */
+    delete(): void;
+    /** 内容に合わせて列幅を調整する。全角文字は 2 文字分として計算 */
+    autoFit(options?: { min?: number; max?: number }): this;
+    /**
+     * これらの列の最終行: 値か数式のある最後の行の番号（なければ 0）。VBA の `Cells(Rows.Count, "A").End(xlUp).Row`。
+     * 数えるセルは options で変えられる（Worksheet.lastRow を参照）
+     *
+     *     sheet.columns("C").lastRow({ skipBlank: true });   // 下まで入れた =IF(A2="","",...) の結果が "" の行を数えない
+     */
+    lastRow(options?: LastCellOptions): number;
+  }
+
+  /**
+   * セル。結合セルは、中のどのセルを指定しても左上のセルとして扱う: `A1:C1` が結合なら `sheet.cell("B1")` の
+   * 値・数式・書式・メモ・コメントは A1 のもので、代入も A1 に入る（`address`・`row`・`column` は指定したまま）。
+   * 数式の中の参照は Excel と同じ（`=B1` は空）
+   */
   interface Cell {
     readonly address: string;
     readonly row: number;
@@ -2130,6 +2361,7 @@ declare global {
      *   Excel が表示するのと同じく `@` が付いて読めることがある
      * - XLOOKUP・IFS・TEXTJOIN などの新しい関数も Excel に表示されるとおりに書く
      *   （ファイルに必要な接頭辞 `_xlfn.` は保存用に自動で付き、読むときは付かない）
+     * - テーブルの同じ行の列は Excel の表示どおり `[@数量]`（テーブルの外からは `売上表[@数量]`）と読み書きする
      *
      * 書いた数式の結果は `book.calculate()` を呼ぶまで `value` に入らない（Excel で開けば計算される）
      */
@@ -2140,13 +2372,65 @@ declare global {
      * 計算できない数式（`book.calculate()` の `skipped` を参照）は保存されている値、なければ "#NAME?" など
      */
     calc(): string;
-    /** 書式を適用する（既存の書式にマージ） */
-    style(style: CellStyle, options?: StyleOptions): this;
-    /** 現在の書式（style() に渡せる形） */
+    /**
+     * 文字列のふりがな。Excel の PHONETIC 関数と同じく、ふりがなのない部分は元の文字のまま返す。ふりがながなければ null。
+     * 代入すると文字列全体の読みにする（ひらがなで書けば Excel もひらがなで表示する）。null で消す。
+     * ふりがなはその文字列に付く: 値を別の文字列に書き換えると消える（先に値を書いてからふりがなを付ける）。文字列でないセルに付けると例外
+     *
+     *     sheet.cell("A2").value = "山田太郎";
+     *     sheet.cell("A2").phonetic = "ヤマダタロウ";
+     *     sheet.cell("B2").formula = "=PHONETIC(A2)";   // book.calculate() で "ヤマダタロウ"
+     */
+    phonetic: string | null;
+    /** ふりがなを文字列の上に表示する（Excel の「ふりがなの表示」） */
+    showPhonetic: boolean;
+    /**
+     * メモ（Excel の「メモ」。以前の Excel の「コメント」）の文字列。なければ null。
+     * 代入するとメモを付ける・書き換える（作成者は xljs.userName）。null で消す。
+     * スレッド形式のコメントがあるセルには付けられない（例外）。Excel が付けたメモは先頭に「作成者:」の行がある
+     *
+     *     sheet.cell("A1").note = "4 月分から単価を変更";
+     */
+    note: string | null;
+    /**
+     * スレッド形式のコメント（Excel の「コメント」。返信を付けられるもの）。なければ null
+     *
+     *     const c = sheet.cell("B2").comment;
+     *     if (c) console.log(c.author, c.text, c.replies.map((r) => r.text));
+     */
+    readonly comment: CellComment | null;
+    /**
+     * スレッド形式のコメントを付ける。すでにコメントかメモがあるセルでは例外（返信は comment.reply()）
+     *
+     *     const c = sheet.cell("B2").addComment("金額を確認してください");
+     *     c.reply("確認しました", { author: "経理 担当" });
+     */
+    addComment(text: string, options?: CommentOptions): CellComment;
+    /** 書式を付ける（既存の書式に重ねる。options.replace で置き換え） */
+    setStyle(style: CellStyle, options?: StyleOptions): this;
+    /** 現在の書式（setStyle に渡せる形） */
     getStyle(): CellStyle;
+    /**
+     * rows 行下・columns 列右のセル（負の数で上・左）。結合セルからは、その範囲の端から数える
+     * （`A1:B1` が結合なら `offset(0, 1)` は C1）。VBA の `Offset`。シートの外になると例外
+     *
+     *     sheet.find("氏名")?.offset(0, 1).value   // 見出しの右のセルの値
+     */
+    offset(rows: number, columns: number): Cell;
   }
 
-  interface ToObjectsOptions {
+  /** 最終行・最終列（`lastRow()`・`lastColumn()`）で数えるセル。既定は値か数式のあるセル */
+  interface LastCellOptions {
+    /** 書式だけのセル（値も数式もなく、罫線・塗り・表示形式などが付いたセル）も数える（既定 false）。行全体・列全体に付けた書式は数えない */
+    formats?: boolean;
+    /**
+     * 値が空か空白だけのセルを数えない（既定 false）。`=IF(A2="","",...)` のように結果が "" の数式と、半角・全角の空白だけのセル。
+     * 数式の結果は保存されている値で見るので、数式を書いた・参照先を書き換えたあとは先に `book.calculate()` を呼ぶ（計算していない数式は数えない）
+     */
+    skipBlank?: boolean;
+  }
+
+  interface RowsOptions {
     /** 見出し行の行番号（既定 1）。0 で見出しなし（columns を指定） */
     header?: number;
     columns?: string[];
@@ -2154,10 +2438,41 @@ declare global {
     skipEmpty?: boolean;
     /** 表示形式を適用した文字列で返す */
     text?: boolean;
+    /**
+     * 表の左上のセル（見出しの左端。"C5" か `find()` の結果）。そこから右へ見出しが続くところ（最初の空のセルの手前）までを表の列にし、
+     * 下の行を読む。A1 から始まらない表・シートに複数ある表に使う。`header: 0` のときは最初のデータの行の左端
+     */
+    start?: string | Cell;
+    /** 表の列がすべて空の行を表の終わりとする（下にある合計・注記を読まない。既定 false） */
+    untilBlank?: boolean;
+    /**
+     * 読む列を見出しで選び、キーを付け替える（`{ code: "コード", amount: /金額|売上/ }` → `[{ code, amount }]`）。
+     * 選んだ列だけのオブジェクトになる。見つからない見出しがあると例外（見つかった見出しをメッセージに出す）
+     */
+    pick?: Record<string, ColumnPick>;
   }
+  /**
+   * `pick` で列を選ぶ条件。
+   *
+   * - 文字列: その見出しの列（全角半角・大文字小文字・空白と改行の違いは区別しない。"品名" は「品　名」にも一致）
+   * - `RegExp`: 見出しに当てる（全角は半角にしてから）
+   * - 数値: 表の左端からの位置（0 から）
+   * - `{ header, nth, offset, optional }`: 同じ見出しの nth 番目（1 から）、見出しから offset 列右、
+   *   `optional: true` で見出しがなくても例外にせず null を入れる
+   */
+  type ColumnPick = string | RegExp | number | { header: string | RegExp; nth?: number; offset?: number; optional?: boolean };
   interface WriteOptions {
     /** 書き込み開始セル（既定 "A1"） */
-    start?: string;
+    start?: string | Cell;
+    /**
+     * いまある見出しに合わせて書く: 行のキーと同じ見出しの列にだけ値を入れる（見出しは書かず、ほかの列＝数式の列などはそのまま。
+     * 見出しにないキーは書かない）。キーと見出しは `toRowObjects()` が付ける名前で比べ、なければ全角半角・大文字小文字・空白の違いを区別せずに比べる。
+     * true: 見出しは `start` のセルから右（`append` では 1 行目）、数値: その行、"C5"・セル: 見出しの左端。
+     * `write` は見出しのすぐ下から、`append` はその列の最終行の下に書く。行はオブジェクトで渡す。一致する見出しが 1 つもなければ例外
+     *
+     *     sheet.append([{ 日付: new Date(), 金額: 500 }], { matchHeader: true });
+     */
+    matchHeader?: boolean | number | string | Cell;
     /** オブジェクト配列のとき見出し行を書く（既定 true） */
     header?: boolean;
     columns?: string[];
@@ -2178,50 +2493,167 @@ declare global {
     filter?: boolean;
   }
 
+  interface CommentOptions {
+    /** 作成者の表示名（既定 xljs.userName） */
+    author?: string;
+  }
+  /** スレッド形式のコメントの 1 件（最初のコメントか返信）。読むたびにブックから読み直す。削除したあとに触ると例外 */
+  interface CommentEntry {
+    /** Excel が付けた ID（"{...}"） */
+    readonly id: string;
+    readonly cell: Cell;
+    /** 作成者の表示名 */
+    readonly author: string;
+    /** 書いた日時 */
+    readonly date: Date | null;
+    /** 本文。代入で書き換える（空にはできない） */
+    text: string;
+    /** 消す。最初のコメントなら返信ごとスレッドを消す */
+    delete(): void;
+  }
+  /** スレッド形式のコメント（スレッドの最初のコメントと返信） */
+  interface CellComment extends CommentEntry {
+    /** セル（"B2"） */
+    readonly address: string;
+    /** 解決済み（Excel の「スレッドを解決する」）。代入で切り替える */
+    resolved: boolean;
+    /** 返信（古い順） */
+    readonly replies: CommentReply[];
+    /** 返信を付ける */
+    reply(text: string, options?: CommentOptions): CommentReply;
+  }
+  interface CommentReply extends CommentEntry {}
+  interface CellNote {
+    /** セル（"A1"） */
+    address: string;
+    text: string;
+    /** 作成者（ファイルに記録された名前） */
+    author: string;
+  }
+
   interface Worksheet {
     readonly book: Workbook;
+    /**
+     * シートの名前。変えると、Excel で名前を変えたときと同じく、このシートを参照する数式・名前の定義・入力規則・条件付き書式・
+     * テーブルの数式・グラフ・スパークライン・ピボットテーブルの元データ・フォームコントロールも新しい名前を指すようになる
+     * （ハイパーリンクの行き先と `INDIRECT("Sheet1!A1")` のような文字列の中は変わらない）
+     */
     name: string;
     cell(address: string): Cell;
     cell(row: number, column: number): Cell;
-    getValue(address: string): CellValue;
-    getValue(row: number, column: number): CellValue;
-    setValue(address: string, value: unknown): this;
-    setValue(row: number, column: number, value: unknown): this;
+    /**
+     * 表を、見出しの行をキーにしたオブジェクトの配列で読む（[{ 月: "4月", 売上: 1200 }, ...]）。
+     * 結合セルは、どの行・列でも左上のセルの値になる（縦に結合した「部署」は各行に入る）。
+     * A1 から始まらない表は `start`、列を見出しで選ぶのは `pick`
+     *
+     *     sheet.toRowObjects({ start: sheet.find("コード"), untilBlank: true, pick: { code: "コード", amount: "金額" } });
+     */
+    toRowObjects<T = Row>(options?: RowsOptions): T[];
+    /** 行を値の配列にする（見出しの行も 1 行として含む）。結合セルは、どの位置も左上のセルの値 */
     toArrays(options?: { text?: boolean; skipEmpty?: boolean }): CellValue[][];
-    toObjects<T = Row>(options?: ToObjectsOptions): T[];
-    rows<T = Row>(options?: ToObjectsOptions): T[];
+    /** 行（オブジェクトか配列の配列）を start から書く。結合セルに掛かる位置は、左上の位置の値だけを書く */
     write(rows: Row[] | unknown[][], options?: WriteOptions): this;
-    /** 最終行の下に追記する */
+    /** 最終行（`lastRow()`。値か数式のある最後の行）の下に追記する */
     append(rows: Row[] | unknown[][], options?: WriteOptions): this;
-    /** 使用範囲（例 "A1:D20"） */
+    /** 値か数式のあるセルを囲む範囲（例 "A1:D20"。表が C5 から始まっていれば "C5:F20"）。空のシートは "" */
     readonly dimension: string;
     /** シート上の Excel のグラフ（開いたときのファイルにあったもの。値は読んだ時点のセルから） */
     readonly charts: ExcelChart[];
-    readonly rowCount: number;
-    /** setColumnWidth("A", 20) / setColumnWidth("A:C", 12) */
-    setColumnWidth(columns: string, width: number): this;
-    getColumnWidth(column: string): number;
-    setRowHeight(row: number, height: number): this;
-    /** 内容に合わせて列幅を調整する（省略時は全列）。全角文字は 2 文字分として計算 */
-    autoFit(columns?: string, options?: { min?: number; max?: number }): this;
-    autoFit(options: { min?: number; max?: number }): this;
+    /** シートのスレッド形式のコメント（セルの順。行ごとに左から） */
+    readonly comments: CellComment[];
+    /** シートのメモ（セルの順）。スレッド形式のコメントの代わりに Excel が書くメモは含まない */
+    readonly notes: CellNote[];
+    /**
+     * 最終行: 値か数式のあるセルの最後の行の番号（空のシートは 0）。列ごとの最終行は `sheet.columns("A").lastRow()`。
+     * 行・列が非表示でも、フィルターで隠れていても変わらない。数式のセルは、計算の前でも結果が "" でも数える。
+     * 書式だけのセル（罫線・塗りだけ）は数えない。数えるセルは options で変えられる。
+     * 値のある結合セルは、その範囲の最後の行・列まで数える（行全体・列全体の結合は左上のセルだけ）
+     *
+     *     sheet.lastRow();                      // 値か数式のある最後の行
+     *     sheet.lastRow({ skipBlank: true });   // 結果が "" の数式・空白だけのセルを数えない
+     *     sheet.lastRow({ formats: true });     // 罫線・塗りだけのセルも数える
+     */
+    lastRow(options?: LastCellOptions): number;
+    /** 最終列: 値か数式のあるセルの最後の列の番号（空のシートは 0）。行ごとの最終列は `sheet.rows(1).lastColumn()`。数え方は lastRow と同じ */
+    lastColumn(options?: LastCellOptions): number;
+    /**
+     * 行全体（1 行か、"2:4" のように続いた行）。高さ・非表示・書式・挿入・削除・その行の値と最終列
+     *
+     *     sheet.rows(1).height = 24;
+     *     sheet.rows("2:4").delete();
+     *
+     * 表のデータを読むのは `toRowObjects()`・`toArrays()`
+     */
+    rows(rows: number | string): RowRange;
+    /**
+     * 列全体（"C" か 3、"A:C" のように続いた列）。幅・非表示・書式・挿入・削除・その列の値と最終行
+     *
+     *     sheet.columns("A:C").width = 12;
+     *     sheet.columns("B").insert();
+     */
+    columns(columns: string | number): ColumnRange;
+    /** シートを非表示にするか（Excel の「非表示」）。ブックには表示しているシートが 1 つは要る（すべてを非表示にすると例外） */
+    hidden: boolean;
+    /** 内容に合わせてすべての列の幅を調整する。全角文字は 2 文字分として計算。一部の列だけなら `sheet.columns("A:C").autoFit()` */
+    autoFit(options?: { min?: number; max?: number }): this;
     /** range("A1:D10") */
     range(address: string): Range;
-    /** style("A1:D1", { bold: true, background: "#DDEBF7", border: "thin" }) */
-    style(address: string, style: CellStyle, options?: StyleOptions): this;
+    /**
+     * what に一致する最初のセル（値のあるセルから探す。なければ null）。結合セルは左上のセルとして 1 回だけ見つかる。
+     * 範囲・行・列の中から探すのは `sheet.range("A1:F20").find(...)`・`sheet.columns("A").find(...)`
+     *
+     *     sheet.find("氏名")?.offset(0, 1).value            // 見出し「氏名」（「氏　名」でも）の右のセル
+     *     sheet.columns("A").find("A-1024")?.row            // A 列でコードのある行
+     *     sheet.find(/^合計/)                               // 「合計」で始まるセル
+     */
+    find(what: FindTarget, options?: FindOptions): Cell | null;
+    /** what に一致するすべてのセル（options.order の順。既定は行ごとに左から） */
+    findAll(what: FindTarget, options?: FindOptions): Cell[];
+    /**
+     * 書式を付ける（既存の書式に重ねる。options.replace で置き換え）。setStyle("A1:D1", { bold: true, background: "#DDEBF7", border: "thin" })。
+     * 結合セルの中のセルを指定すると結合セル全体に付く（外枠の罫線は結合セルの外枠になる）
+     */
+    setStyle(address: string, style: CellStyle, options?: StyleOptions): this;
+    /** セル（範囲なら左上のセル）の書式（setStyle に渡せる形） */
+    getStyle(address: string): CellStyle;
+    /**
+     * セルを結合する / 結合を解除する。結合すると、Excel と同じく値は 1 つだけ（行ごとに左から見て最初の値）が左上のセルに残り、ほかは消える。
+     * 結合セルは、中のどのセルを指定しても左上のセルとして読み書きする（Cell を参照）
+     */
     merge(address: string): this;
     unmerge(address: string): this;
+    /** 結合しているセル範囲（["A1:C1", ...]） */
+    readonly merges: string[];
     /** 指定セルより上の行・左の列を固定する（freeze("A2") で 1 行目を固定）。{ rows, columns } でも指定可 */
     freeze(cell: string | { rows?: number; columns?: number }): this;
     unfreeze(): this;
-    /** フィルターを付ける（既定: 使用範囲） */
-    autoFilter(address?: string): this;
+    /** 固定している行数と列数（{ rows: 1, columns: 0 }）。固定していなければ null */
+    readonly frozen: { rows: number; columns: number } | null;
+    /** フィルターを付ける（既定: 使用範囲）。null で外す */
+    autoFilter(address?: string | null): this;
+    /** フィルターの範囲（"A1:D20"）。なければ null */
+    readonly filter: string | null;
     /**
      * Excel で印刷したときのように PDF に書き出す（WebView2 が必要。Windows のネイティブ UI のみ）。
      * 用紙・向き・余白・拡大縮小・印刷範囲・印刷タイトル・改ページ・ヘッダー/フッターはシートのページ設定に従い、options で上書きできる。
-     * 画像・図形・テキストボックス・線（Excel の既定の形すべてとフリーフォーム）とグラフ（sheet.charts で描けるもの）も描く。書き出したファイルの絶対パスを返す
+     * 画像・図形・テキストボックス・線（Excel の既定の形すべてとフリーフォーム）とグラフ（sheet.charts で描けるもの）も描く。書き出したファイルの絶対パスを返す。
+     * options.preview を付けると、書き出す前に印刷プレビュー（printPreview）を出し、キャンセルされたら何も書かずに null を返す
      */
+    toPdf(dest: PathLike, options: PrintOptions & { preview: boolean | PrintPreviewOptions }): Promise<string | null>;
     toPdf(dest: PathLike, options?: PrintOptions): Promise<string>;
+    /**
+     * Excel の印刷プレビューのように、options で印刷したときのページを画面に出し、設定（用紙・向き・拡大縮小・余白・白黒など）を変えてもらう。
+     * 出す設定は options.preview.settings で選ぶ。確定したら、変えた設定を options に重ねたもの（toPdf・toHtml・printPages にそのまま渡せる）を返し、キャンセルなら null。
+     * ページの表示は WebView2 が必要（Windows のネイティブ UI）。コンソール・mock ではページを出さずに、同じ設定をフォーム（ui.form）で尋ねる
+     */
+    printPreview(options?: PrintOptions & PrinterOptions & { preview?: PrintPreviewOptions }): Promise<(PrintOptions & PrinterOptions) | null>;
+    /**
+     * Excel の印刷のように、ダイアログを出さずにプリンターで印刷する（WebView2 が必要。Windows のネイティブ UI のみ）。
+     * ページは toPdf と同じ。プリンター・両面・部数・カラーは options（PrinterOptions）で指定し、省略すると既定のプリンターとその設定。
+     * options.preview を付けると先に印刷プレビューを出し（既定でプリンター・両面・部数も選べる）、キャンセルされたら印刷せずに false を返す。
+     * 用紙の違うシートが続くときは、用紙ごとに別の印刷ジョブになる（両面・部単位はジョブごと）
+     */
+    print(options?: PrintOptions & PrinterOptions & { preview?: boolean | PrintPreviewOptions }): Promise<boolean>;
     /** 印刷したときのページを HTML 文書にする（グラフは空の枠。ブラウザで開くとページの区切りが見える） */
     toHtml(options?: PrintOptions): string;
     /**
@@ -2276,6 +2708,20 @@ declare global {
     blackAndWhite?: boolean;
     /** ページの左右中央に配置する */
     centerHorizontally?: boolean;
+    /**
+     * 偶数ページの左右の余白を入れ替える（両面印刷で綴じしろを内側にそろえる。Word の「見開きページ」）。
+     * 1 ページ目（奇数ページ）は margin のとおり。奇数・偶数は出力するページの並び（紙の表・裏）で数える（シートが変わっても続く。
+     * pages で選んだときは選んだページの順。print では用紙が変わると別の印刷ジョブになるので、そこから数え直す）。
+     * 省略すると、print の duplex で紙がページの左右の辺で裏返るとき（縦向きの "long"、横向きの "short"）は入れ替える。false で入れ替えない
+     */
+    mirrorMargins?: boolean;
+    /**
+     * 印刷するページ（1 から数える、シートが変わっても続く通し番号）: "1,3,5-7" や "8-"（8 ページ以降）、"-3"（3 ページまで）の文字列、
+     * ページ番号、またはその配列。省略・"all" ですべて。最後のページより後ろの番号は無視する。
+     * 選んだページはページ番号（&P）を元のまま印刷する（&N は全体のページ数）。mirrorMargins の奇数・偶数は選んだページの順で数える
+     * （"2,4,6" を両面印刷すると 2・6 が表、4 が裏）
+     */
+    pages?: string | number | (string | number)[];
     /** false でグラフを描かない */
     charts?: boolean;
     /**
@@ -2294,6 +2740,60 @@ declare global {
     title?: string;
   }
 
+  /**
+   * 印刷プレビューで変えられる設定。
+   * "sheets": 印刷するシート（ブックのみ。印刷できるシートが 2 つ以上のとき）、"pages": 印刷するページ（"1,3,5-7" の形で入力）、"paper": 用紙サイズ、"landscape": 印刷の向き、
+   * "scaling": 拡大縮小（拡大縮小なし・シートを 1 ページに・すべての列を 1 ページに・すべての行を 1 ページに・倍率・横 n × 縦 n ページ）、
+   * "margin": 余白（標準・広い・狭い・ユーザー設定）、"mirrorMargins": 偶数ページで左右の余白を入れ替える、"blackAndWhite": 白黒印刷、"gridLines": 枠線、"centerHorizontally": ページ中央（水平）、
+   * "charts": グラフを印刷、"skipBlankPages": 空のページを飛ばす、"condense": 文字の間隔を詰める、
+   * "printer": プリンター、"duplex": 両面印刷（両面に対応したプリンターのときだけ選べる）、"copies": 部数、"color": カラー・白黒（カラーのプリンターのときだけ）。
+   * プリンターの設定（printer・duplex・copies・color）は print と printPreview のみ（toPdf のプレビューでは出ない）
+   */
+  type PrintPreviewSetting = "sheets" | "pages" | "paper" | "landscape" | "scaling" | "margin" | "mirrorMargins" | "blackAndWhite" | "gridLines"
+    | "centerHorizontally" | "charts" | "skipBlankPages" | "condense" | "printer" | "duplex" | "copies" | "color";
+
+  /** printPreview・toPdf の preview のオプション */
+  interface PrintPreviewOptions {
+    /**
+     * 画面に出す設定（並べた順）。既定: ["sheets", "pages", "paper", "landscape", "scaling", "margin", "blackAndWhite"]（toPdf の preview では "margin" の後に "mirrorMargins"、print では続けて "printer", "duplex", "copies"）。
+     * true ですべて、false か [] で設定を出さない（ページの確認だけ）。
+     * 設定の初めの値は options を当てたシートのページ設定。利用者が変えなかった設定は options とシートの設定のまま
+     */
+    settings?: PrintPreviewSetting[] | boolean;
+    /** ウィンドウのタイトル（既定「印刷プレビュー」） */
+    title?: string;
+    /** 確定のボタンの文字（既定: toPdf では「PDF に出力」、print では「印刷」、printPreview では「OK」） */
+    ok?: string;
+    /** ウィンドウの幅・高さ（px。既定 1100 × 760） */
+    width?: number;
+    height?: number;
+  }
+
+  /** print のプリンターの設定。省略した項目はプリンターの設定に従う */
+  interface PrinterOptions {
+    /** プリンターの名前（xljs.printers() の name。既定: 既定のプリンター） */
+    printer?: string;
+    /** 両面印刷: "none"（片面）、"long"（長辺を綴じる。true も同じ）、"short"（短辺を綴じる）。false は "none" */
+    duplex?: "none" | "long" | "short" | boolean;
+    /** 部数（1〜999） */
+    copies?: number;
+    /** 部単位で印刷する（1 部ずつ全ページ） */
+    collate?: boolean;
+    /** false で白黒（グレースケール）、true でカラー */
+    color?: boolean;
+  }
+
+  /** xljs.printers() の要素 */
+  interface PrinterInfo {
+    name: string;
+    /** 既定のプリンター */
+    isDefault: boolean;
+    /** 両面印刷ができる */
+    duplex: boolean;
+    /** カラーで印刷できる */
+    color: boolean;
+  }
+
   /** xljs.htmlToPdf のオプション。HTML に @page があればそちらが優先 */
   interface HtmlPdfOptions {
     /** 用紙（CSS の size の名前: "A4" "A3" "A5" "B4" "B5" "letter" "legal"。既定 "A4"） */
@@ -2308,14 +2808,29 @@ declare global {
     readonly sheetNames: string[];
     /** シート一覧。book.sheets["売上"] のように名前でも参照できる（大文字小文字・前後の空白・全角半角の違いは、該当が 1 つなら許す） */
     readonly sheets: Worksheet[] & { [name: string]: Worksheet | undefined };
-    sheet(nameOrIndex: string | number): Worksheet | null;
+    /**
+     * 名前（`book.sheets["名前"]` と同じく、大文字小文字・前後の空白・全角半角の違いは該当が 1 つなら許す）・位置（0 から）・
+     * `RegExp`（名前が一致する最初のシート。全角を半角にした名前にも当てる）でシートを返す。なければ null
+     *
+     *     book.sheet(/^\d+年\d+月$/)   // 「2026年4月」のようなシートの最初の 1 つ
+     */
+    sheet(nameOrIndex: string | number | RegExp): Worksheet | null;
     addSheet(name: string): Worksheet;
     removeSheet(sheet: string | Worksheet): void;
+    /**
+     * シートをコピーして、元のシートのすぐ後ろに置く（Excel の「移動またはコピー」の「コピーを作成する」）。
+     * name を省くと「売上 (2)」のような名前にする。値・数式・書式・列幅・結合・入力規則・条件付き書式・テーブル・グラフ・画像・図形・
+     * メモ・コメント・印刷の設定もコピーする。Excel と同じく、コピーの数式は元の数式と同じシートを参照し（`=Sheet1!A1` は Sheet1 のまま）、
+     * グラフ・スパークライン・シートの名前の定義はコピーを指す。テーブルは「売上表_2」のような名前になり、コピーの数式もそれを使う
+     *
+     *     const next = book.copySheet("4月", "5月");
+     */
+    copySheet(sheet: string | Worksheet, name?: string): Worksheet;
     /** 保存。省略時は開いたファイルに上書き */
     save(dest?: PathLike): this;
     /**
      * ブックのすべての数式を計算し直し、結果を各セルに入れる（Excel の「再計算」）。
-     * セルの値を書き換えたあと・数式を書いたあとに、数式の結果を `value` や `toObjects()` で読む前、
+     * セルの値を書き換えたあと・数式を書いたあとに、数式の結果を `value` や `toRowObjects()` で読む前、
      * 計算済みの値をファイルに入れて保存したいときに呼ぶ（`toPdf()` は書き換えの影響を受ける数式を自動で計算する）。
      * 計算できない数式（マクロやアドインの関数、ほかのブックへの参照など）は保存されていた値のまま残し、
      * 戻り値の `skipped` で知らせる。
@@ -2329,7 +2844,12 @@ declare global {
     toArrayBuffer(): ArrayBuffer;
     toBlob(): Blob;
     /** シート（既定: 非表示でないすべて。options.sheets で指定）を Excel で印刷したときのように 1 つの PDF に書き出す。詳しくは Worksheet.toPdf */
+    toPdf(dest: PathLike, options: PrintOptions & { preview: boolean | PrintPreviewOptions }): Promise<string | null>;
     toPdf(dest: PathLike, options?: PrintOptions): Promise<string>;
+    /** 印刷するシート（toPdf と同じ選び方）の印刷プレビューを出して設定を変えてもらう。設定 "sheets" で印刷するシートも選べる。詳しくは Worksheet.printPreview */
+    printPreview(options?: PrintOptions & PrinterOptions & { preview?: PrintPreviewOptions }): Promise<(PrintOptions & PrinterOptions) | null>;
+    /** 印刷するシート（toPdf と同じ選び方）をプリンターで印刷する。詳しくは Worksheet.print */
+    print(options?: PrintOptions & PrinterOptions & { preview?: boolean | PrintPreviewOptions }): Promise<boolean>;
     /** 印刷したときのページを HTML 文書にする（グラフは空の枠） */
     toHtml(options?: PrintOptions): string;
     /** 印刷するシート（toPdf と同じ選び方）ごとに、ページが横・縦にいくつに分かれるかと倍率を返す（PDF は作らない）。詳しくは Worksheet.printPages */
@@ -2357,7 +2877,7 @@ declare global {
     /** "=MYFUNC(A1)" */
     formula: string;
     /**
-     * 理由。"function" = 計算できない関数（マクロ・アドインの関数、PHONETIC、CUBE 関数など）、"name" = ブックに定義されていない名前、
+     * 理由。"function" = 計算できない関数（マクロ・アドインの関数、CUBE 関数など）、"name" = ブックに定義されていない名前、
      * "external" = ほかのブックへの参照、"circular" = 循環参照（その結果を参照する数式も。ブックの「反復計算を行う」が有効なら計算するので出ない）、
      * "dataTable" = データテーブル（What-If 分析）、
      * "large" = 範囲が大きすぎる配列数式、"syntax" = 読み取れない数式
@@ -2389,7 +2909,8 @@ declare global {
     text: string;
   }
 
-  interface Workbooks {
+  /** Excel のブック（.xlsx）を開く・作る */
+  interface Excel {
     /** .xlsx を開く（パス・ハンドル・File・Blob・ArrayBuffer） */
     open(src: PathLike | Blob | ArrayBuffer | ArrayBufferView): Workbook;
     /**
@@ -2405,7 +2926,7 @@ declare global {
     /** (行, 列) → "B3" */
     cellName(row: number, column: number): string;
   }
-  const workbooks: Workbooks;
+  const excel: Excel;
 
   // ------------------------------------------------------------------ pdf
 

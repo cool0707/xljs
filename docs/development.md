@@ -23,6 +23,13 @@ make windows-gnu    # dist/x64/
 - exe のアイコン（`assets/xljs.ico`）とマニフェスト（`src/cli/xljs.manifest`、ビジュアルスタイル・高 DPI 対応）は `build.rs` が `src/cli/xljs.rc` をリソースとして埋め込みます。アイコンを作り直すときは `python3 tools/make_icon.py ロゴ.png`（`assets/xljs.png` と `assets/xljs.ico` を生成）。
 - WebView2 は WebView2Loader.dll を使わず、インストール済みのランタイムを直接読み込みます（`src/ui/native/loader.rs`）。配布物は exe 1 つです。
 
+## リリース
+
+1. `Cargo.toml` の `version` を上げ、`docs/release-notes/v<版>.md` にリリースノートを書いて main に入れる。
+2. GitHub の Actions で「CI」を開き、［Run workflow］で main を選んで実行する（スマホのブラウザ・GitHub アプリからもできる）。テストのあと x64 / arm64 の zip を作り、タグ `v<Cargo.toml の版>` を main の先頭に付けて GitHub の Release を作る（本文はそのリリースノート。ファイルがなければ PR の一覧を自動で作る）。その版のタグがもうあれば、zip を作る前に止まる。
+   - 代わりに、main のコミットにタグ `v<版>` を付けて push してもよい（そのタグの名前でリリースする）。
+   - exe が表示する版はタグの名前（`XLJS_VERSION`）。
+
 ## テスト
 
 ```
@@ -43,7 +50,7 @@ cargo check --target x86_64-pc-windows-gnu --all-targets   # Windows 専用コ�
 | `src/ui` | UI トレイトと native（Win32・WebView2）/ console / mock 実装、UI スレッド |
 | `src/pack` | exe へのスクリプト・アセット埋め込み（zip） |
 | `src/meta` | スクリプト先頭のメタデータの読み取りとアセットの範囲 |
-| `src/vba` | マクロブックの VBA コードの読み取り |
+| `src/vba` | マクロブックの VBA コードの読み取り（VBA プロジェクトそのものは umya-spreadsheet のフォークの `vba` モジュールが読む。RAS と共用） |
 | `src/book` | ブックの数式・入力規則・名前の定義・条件付き書式・グラフ・表の列の特徴をテキストに（`xljs vba`） |
 | `types/xljs.d.ts` | 型定義（`xljs init` で出力） |
 
@@ -65,7 +72,11 @@ cargo check --target x86_64-pc-windows-gnu --all-targets   # Windows 専用コ�
 | `docs/site/` | スクリプトを書く人 | リファレンスサイト（GitHub Pages）の原稿。ページの並びと、インラインコードの変数名から型へのリンク（`sheet.toPdf` → `Worksheet.toPdf`）は `site.json` |
 | `docs/ai/` | AI チャット | プロンプトとリファレンス（配布 zip の `prompt/`）。文字数の上限に合わせて手で要約している |
 | `docs/design/` | 本体の開発者・Claude Code | 機能ごとの設計メモ |
-| `examples/` | スクリプトを書く人 | サンプルと、それで試すサンプルデータ `examples/data/`（`tools/examples/make_data.py` で生成）。配布 zip の `examples/`。サイトの「サンプル」ページは `examples/README.md` をそのまま表示 |
+| `examples/` | スクリプトを書く人 | サンプル（`.xljs`）と、それで試すサンプルデータ `examples/data/`（`tools/examples/make_data.py` で生成）。配布 zip の `examples/`。サイトの「サンプル」ページは `examples/README.md` をそのまま表示 |
+
+「ファーストステップ」のスクリーンショット（`docs/site/images/first-*.png`）は、`node build.mjs` のあとに `node screenshots.mjs`（`tools/docs`）で撮り直せます（組み込みページを Chromium で開き、Rust 側の応答をスクリプトが返す。AI チャットの画面は灰色の枠で代わりに示す）。画面の文言・配置を変えたら撮り直してください。
+
+API のページの画面の写真（フォーム `form-*.png`・テーブル `table-*.png`・ガントチャート `chart-gantt.png`）も同じ `node screenshots.mjs` で撮ります。フォームはサンプルを実行して取った最初のメッセージ（`tools/docs/shots/`、取り直し方は `tools/docs/shots/README.md`）、テーブルは `screenshots.mjs` の中で組み立てたメッセージを組み込みのページに渡します。グラフのウィンドウと印刷プレビューのページはトップページの写真（`home-chart.png`・`home-print.png`）を使っています。フォーム・テーブル・グラフの見た目を変えたら撮り直してください。
 
 サイトは `tools/docs/build.mjs` が生成し、`.github/workflows/docs.yml` が main への push で GitHub Pages に公開します（リポジトリの Settings → Pages の Source を「GitHub Actions」にしておく）。
 
@@ -87,5 +98,12 @@ node build.mjs --serve    # 生成して http://localhost:8080/ で見る
 - 本文のあとに「リファレンス」として `api` の宣言が d.ts から並ぶ。本文中に `<!-- api -->` の行を置くと、そこに入る。
 - 本文の `` `Workbook` `` `` `ui.form` `` `` `Worksheet.toPdf` `` のようなインラインコードは、d.ts の宣言・メンバーなら自動でリファレンスへのリンクになる。
 - 説明はなるべく d.ts のドキュメントコメントに書く（エディタの補完にも出る）。ページの本文には使い方の流れ・例・注意を書く。
+
+トップページ（`docs/site/index.md`）:
+
+- 「開発モードのイメージ」は、組み込みのページ（`src/ui/web`）をそのまま `_site/demo/web/` に写し、`dev.html` の前に `tools/docs/demo/dev-demo.js`（Rust 側の代わり。メモリ上のプロジェクト、架空の AI チャット `chat.html`、実行するとページの中の窓でフォームを開く）を入れたモック（実際に動くアプリではない）。題材は `examples/form-master.xljs`（チャットの答えが一覧の `formats:` の行を足す）。開発モードのメッセージを変えたらモックも動かして確かめる。`tools/docs/demo/README.md`。
+- 画面の写真（`docs/site/images/home-*.png`）は、組み込みのページにスクリプトからの最初のメッセージを渡して Chromium で撮ったもの。ページの見た目を大きく変えたら撮り直す。
+
+ガイドの画面の写真（`docs/site/images/dev-*.png`・`test-*.png`、ページでは `<figure class="shot">`）は、開発モードのモック（`_site/demo/web/dev-demo.html`）を Chromium（幅 1280〜1500、deviceScaleFactor 2）で開き、`dev-demo.js` の `post` でページへのメッセージ（`versions`・`runEnded`・`tests`・`manual` など）を送って撮ったもの。テストの結果は `examples/form-aggregate.xljs` のケースを `xljs test --json` で実行した実物、手順書の画像は `Ui::capture` と同じく `form.html?shot` に `init`・`mark` を渡して撮ったもの。256 色に減らして保存している。開発モード・テストの画面を大きく変えたら撮り直す。
 
 API を変えたときの手順: `types/xljs.d.ts` を直す → `docs/site/api/*.md`（例と説明、新しい宣言は `api:`）→ `docs/ai/`（`docs/ai/README.md` の「資料を更新するとき」）。

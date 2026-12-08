@@ -214,9 +214,9 @@ dependencies = [
 
 [[package]]
 name = "cfb"
-version = "0.14.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
 dependencies = [
  "fnv",
  "uuid",
@@ -646,6 +646,7 @@ name = "gridcraft-core"
 version = "0.19.1"
 dependencies = [
  "chrono",
+ "js-sys",
  "serde",
  "serde_json",
  "thiserror",
@@ -1626,6 +1627,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2191,7 +2210,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "umya-spreadsheet"
 version = "3.1.1"
-source = "git+https://github.com/cool0707/umya-spreadsheet?branch=ccr-d17117e9-t1v8th#ea042957b918edbb85b1d80aed370a1da72a0075"
+source = "git+https://github.com/cool0707/umya-spreadsheet?branch=excel-compat#b97f6b27950a5221e74c4694c8eb2e3126931f7c"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2213,8 +2232,16 @@ dependencies = [
  "rgb",
  "sha2",
  "thousands",
+ "uuid",
+ "web-time",
  "zip",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"
@@ -2597,6 +2624,7 @@ dependencies = [
  "lopdf",
  "oxc",
  "oxc_sourcemap",
+ "pulldown-cmark",
  "quick-xml",
  "regex",
  "rpassword",

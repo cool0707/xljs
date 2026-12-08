@@ -12,7 +12,7 @@
   and table-file-list.js.
 - 資料/*.pdf: three short PDFs for pdf-merge-stamp.js (IPA Gothic, subset
   embedded).
-- 積算.xlsx: a cost estimate for xlsx-calc-estimate.js. 工事一覧 (one row
+- 積算.xlsx: a cost estimate for xlsx-calc-estimate.xljs. 工事一覧 (one row
   per job), 計算 (input cells and the breakdown as formulas: direct cost,
   temporary works, site and general overhead, tax) and 率表 (the rates as
   two tables the formulas look up with structured references). The rates

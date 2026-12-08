@@ -1243,17 +1243,27 @@
   }
 
   async function copy(text, done) {
+    await writeClipboard(text);
+    status(done, "ok");
+  }
+
+  // Puts text on the clipboard; false when the page may not. Called while
+  // handling a click, as the page may lose the right to write some time
+  // after it.
+  async function writeClipboard(text) {
     try {
       await navigator.clipboard.writeText(text);
+      return true;
     } catch {
       // Without the clipboard API: through a selected textarea.
       const t = el("textarea", { value: text });
       document.body.append(t);
       t.select();
-      document.execCommand("copy");
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { /* not allowed */ }
       t.remove();
+      return ok;
     }
-    status(done, "ok");
   }
 
   // ------------------------------------------------------------ tests
@@ -1262,7 +1272,7 @@
   // gave against what was approved. A run that differs is approved (the
   // change was asked for) or goes to the AI as a request with the
   // difference; the AI is never shown the cases themselves.
-  const tests = { running: false, outcomes: [], open: new Set(), asked: false };
+  const tests = { running: false, outcomes: [], open: new Set(), asked: false, editing: "", draft: null };
 
   function testsStarted() {
     tests.running = true;
@@ -1295,7 +1305,9 @@
     }
     tests.outcomes = m.outcomes || [];
     const total = tests.outcomes.length, bad = (m.fail || 0) + (m.problem || 0), fresh = m.new || 0;
-    const text = !total ? "" : bad ? fmt(L.testsFailed, bad, total) : fresh ? fmt(L.testsSummaryNew, m.pass || 0, total, fresh) : fmt(L.testsSummary, m.pass || 0, total);
+    const counts = [[m.pass, L.testsCountPass], [m.fail, L.testsCountFail], [m.new, L.testsCountNew], [m.problem, L.testsCountProblem]]
+      .filter(([n]) => n > 0).map(([n, f]) => fmt(f, n)).join("、");
+    const text = !total ? "" : fmt(L.testsSummary, total, counts);
     $("tests-state").textContent = text;
     badge.hidden = !(bad || fresh);
     badge.className = bad ? "badge error" : "badge";
@@ -1326,10 +1338,20 @@
         else tests.open.add(o.name);
         renderTests();
       };
+      const mini = (cls, tip, onclick, disabled) => {
+        const b = el("button", { type: "button", className: "mini " + cls.split(" ")[0], title: tip, onclick }, icon("ic " + cls.split(" ")[1]));
+        b.disabled = !!disabled;
+        return b;
+      };
       const head = el("div", { className: "head" },
         icon(o.status === "pass" ? "ic ic-circle-check" : o.status === "new" ? "ic ic-info" : "ic ic-circle-x"),
-        el("span", { className: "label", textContent: labels[o.status] || o.status }),
-        el("span", { className: "name", textContent: o.name.replace(/\/$/, "") }),
+        el("span", { className: "label", textContent: labels[o.status] || o.status }));
+      if (tests.editing === o.name) head.append(renameField(o));
+      else {
+        head.append(el("span", { className: "name", textContent: o.name.replace(/\/$/, ""), title: L.testsRenameTip, ondblclick: () => startRename(o) }),
+          mini("rename ic-pencil", o.variant ? L.testsRenameVariant : L.testsRenameCase, () => startRename(o), tests.running));
+      }
+      head.append(mini("run ic-play", o.variant ? L.testsRunVariant : L.testsRunOne, () => { save(); tests.asked = true; send({ op: "tests", name: o.name }); }, tests.running || st.running),
         el("span", { className: "spacer" }));
       if (lines.length) head.append(el("button", { type: "button", className: "link", onclick: toggle, textContent: open ? L.testsHide : L.testsShow }));
       if (o.status === "fail" || o.status === "problem") {
@@ -1346,8 +1368,11 @@
         const b = el("button", { type: "button", className: "link", title: L.testsSuggestTip, textContent: L.testsSuggest, onclick: () => { tests.asked = true; send({ op: "testSuggest", name: o.case }); } });
         b.disabled = tests.running;
         head.append(b);
+        const m = el("button", { type: "button", className: "link", title: L.manualTip, textContent: L.manualOpen, onclick: () => openManual(o.case) });
+        m.disabled = tests.running || o.status === "problem";
+        head.append(m);
       }
-      head.append(el("button", { type: "button", className: "link", textContent: L.testsRemove, onclick: () => send({ op: "testRemove", name: o.name }) }));
+      head.append(mini("del ic-trash-2", o.variant ? L.testsRemoveVariant : L.testsRemoveCase, () => send({ op: "testRemove", name: o.name }), tests.running));
       const li = el("li", { className: "test " + o.status }, head);
       if (open && lines.length) {
         if (o.status === "fail" || o.status === "new") li.append(el("p", { className: "muted", textContent: o.status === "fail" ? L.testsFailLead : L.testsNewLead }));
@@ -1356,6 +1381,51 @@
       return li;
     }));
     updateTests();
+    if (man.open) showManual();
+  }
+
+  /** Starts editing the name of a case (or of a variant: its own part). */
+  function startRename(o) {
+    if (tests.running) return;
+    tests.editing = o.name;
+    tests.draft = null;
+    renderTests();
+  }
+
+  /** The field the name is edited in: Enter (or leaving it) renames, Esc does not. */
+  function renameField(o) {
+    const old = o.variant || o.case;
+    const input = el("input", { type: "text", className: "rename-field", value: tests.draft ?? old, spellcheck: false });
+    input.addEventListener("input", () => { tests.draft = input.value; });
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      tests.editing = "";
+      tests.draft = null;
+      const name = input.value.trim();
+      if (ok && name && name !== old) send({ op: "testRename", name: o.name, rename: name });
+      renderTests();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(true));
+    const field = o.variant ? el("span", { className: "name" }, o.case + "/", input) : input;
+    setTimeout(() => { input.focus(); input.select(); });
+    return field;
+  }
+
+  /** A case was renamed (testRenamed): what is kept by its name follows it. */
+  function testRenamed(m) {
+    const moved = (n) => (n === m.from ? m.to : m.case && n.startsWith(m.from) ? m.to + n.slice(m.from.length) : n);
+    tests.open = new Set([...tests.open].map(moved));
+    if (m.case && man.case === m.from.replace(/\/$/, "")) {
+      man.case = m.to.replace(/\/$/, "");
+      if (man.data) man.data.case = man.case;
+      if (man.open) send({ op: "manual", name: man.case });
+    }
   }
 
   function updateTests() {
@@ -1365,11 +1435,18 @@
     $("tests-name").disabled = busy;
     const pending = tests.outcomes.filter((o) => o.status === "new" || o.status === "fail");
     $("tests-approve-all").hidden = pending.length < 2 || pending.some((o) => o.status === "fail");
+    // The label counts the results (its tooltip, for the icon only bar, too).
+    const all = $("tests-approve-all");
+    all.lastElementChild.textContent = all.title = fmt(L.testsApproveAll || "", pending.length);
     $("tests-approve-all").disabled = busy;
   }
 
   // A script was opened: its cases are listed by running them.
   function resetTests() {
+    man.open = false;
+    man.data = null;
+    man.busy = false;
+    showManual();
     tests.outcomes = [];
     tests.open.clear();
     tests.running = false;
@@ -1394,6 +1471,175 @@
       $("tests-name").value = "";
     };
     renderTests();
+  }
+
+  // ------------------------------------------------------------ manual
+
+  // The manual of a test case (xljs test --manual, src/testing/manual.rs):
+  // the steps the case goes through, each with the user's note and the
+  // pictures of the screens, over the list of the cases. Notes are saved
+  // as they are typed (manualSave), and the Markdown comes back.
+  const man = { open: false, case: "", data: null, view: "edit", timer: 0, busy: false, printing: false, version: 0, shown: -1 };
+
+  /** The URL of a file of the manual's folder (src/dev/mod.rs MANUAL_PREFIX). */
+  const manualBase = (name) => "https://app.xljs/_manual/" + encodeURIComponent(name) + "/";
+
+  function openManual(name) {
+    save();
+    man.open = true;
+    man.case = name;
+    man.data = null;
+    showManual();
+    send({ op: "manual", name });
+  }
+
+  function closeManual() {
+    flushManual();
+    man.open = false;
+    showManual();
+  }
+
+  function showManual() {
+    for (const id of ["tests-hint", "tests-list"]) $(id).hidden = man.open || (id === "tests-hint" && (tests.outcomes.length > 0 || !$("tests-error").hidden));
+    $("panel-tests").querySelector(":scope > .bar").hidden = man.open;
+    $("manual").hidden = !man.open;
+    if (!man.open) return;
+    $("manual-name").textContent = fmt(L.manualOf, man.case);
+    $("manual-edit").hidden = man.view !== "edit" || !man.data;
+    $("manual-preview").hidden = man.view !== "preview" || !man.data;
+    $("manual-show-edit").classList.toggle("on", man.view === "edit");
+    $("manual-show-preview").classList.toggle("on", man.view === "preview");
+    for (const id of ["manual-refresh", "manual-copy", "manual-folder", "manual-show-edit", "manual-show-preview", "manual-pdf", "manual-theme", "manual-css-pick"]) $(id).disabled = man.busy || (!man.data && id !== "manual-refresh");
+    $("manual-pdf").disabled = $("manual-pdf").disabled || man.printing;
+    $("manual-css-clear").disabled = man.busy || !$("manual-css").value;
+    if (man.view === "preview" && man.data && man.shown !== man.version) loadManualPreview();
+  }
+
+  /** Shows the manual's page (as written by the last save) in the preview. */
+  function loadManualPreview() {
+    const m = man.data;
+    if (!m || !m.page) return;
+    man.shown = man.version;
+    $("manual-preview").src = manualBase(m.case) + encodeURIComponent(m.page) + "?t=" + Date.now();
+  }
+
+  function manualStarted() {
+    man.busy = true;
+    $("manual-state").textContent = L.manualMaking;
+    $("manual-state").hidden = false;
+    $("manual-error").hidden = true;
+    showManual();
+  }
+
+  function manualFailed(m) {
+    man.busy = false;
+    $("manual-state").hidden = true;
+    $("manual-error").textContent = m.message || "";
+    $("manual-error").hidden = false;
+    showManual();
+  }
+
+  function manualShown(m) {
+    if (!man.open || m.case !== man.case) return;
+    const fresh = !man.data || man.busy || man.data.stamp !== m.stamp;
+    man.busy = false;
+    man.data = m;
+    man.version++;
+    $("manual-error").hidden = true;
+    // The look: the built-in ones and the user's CSS file.
+    const themes = m.themes || [];
+    const sel = $("manual-theme");
+    if (sel.options.length !== themes.length) sel.replaceChildren(...themes.map((t) => el("option", { value: t, textContent: L["manualTheme_" + t] || t })));
+    sel.value = m.theme || themes[0] || "";
+    $("manual-css").value = m.css || "";
+    $("manual-css").placeholder = L.manualCssNone || "";
+    const failed = m.failed || [];
+    $("manual-state").textContent = failed.length ? failed.join("\n") : L.manualHint;
+    $("manual-state").hidden = false;
+    // The fields keep what is being typed; a new run fills them again.
+    if (fresh) {
+      $("manual-title").value = m.title || "";
+      $("manual-intro").value = m.intro || "";
+      $("manual-outro").value = m.outro || "";
+      renderManualSteps();
+    }
+    showManual();
+  }
+
+  function zoom(src) {
+    const d = el("dialog", { className: "zoom", onclick: () => d.remove() }, el("img", { src }));
+    document.body.append(d);
+    d.showModal();
+    d.addEventListener("close", () => d.remove());
+  }
+
+  function renderManualSteps() {
+    const m = man.data, base = manualBase(m.case);
+    $("manual-steps").replaceChildren(...m.steps.map((s) => {
+      const hide = el("input", { type: "checkbox", checked: !s.hide });
+      const num = el("span", { className: "muted" });
+      const li = el("li", { className: "manual-step" + (s.hide ? " hidden-step" : "") });
+      li.dataset.id = s.id;
+      const note = el("textarea", { rows: 2, value: s.note || "", placeholder: L.manualNoteHint });
+      note.addEventListener("input", queueManual);
+      hide.addEventListener("change", () => { li.classList.toggle("hidden-step", !hide.checked); numberSteps(); queueManual(); });
+      li.append(
+        el("div", { className: "step-head" }, num, el("h4", { textContent: s.heading }),
+          el("label", { className: "check", title: L.manualIncludeTip }, hide, " ", L.manualInclude)),
+        el("div", { className: "step-text md" }, markdown.render((s.text || []).join("\n"))),
+        el("div", { className: "shots" }, ...(s.images || []).map((p) => el("img", { src: base + p.split("/").map(encodeURIComponent).join("/") + "?t=" + m.stamp, alt: s.heading, onclick: (e) => zoom(e.target.src) }))),
+        note);
+      li.note = note;
+      li.include = hide;
+      li.num = num;
+      return li;
+    }));
+    numberSteps();
+  }
+
+  /** The numbers of the steps that are in the manual. */
+  function numberSteps() {
+    let n = 0;
+    for (const li of $("manual-steps").children) li.num.textContent = li.include.checked ? ++n + "." : "–";
+  }
+
+  /** The notes as typed. */
+  function manualNotes() {
+    const steps = {};
+    for (const li of $("manual-steps").children) {
+      const note = li.note.value, hide = !li.include.checked;
+      if (note.trim() || hide) steps[li.dataset.id] = { note, hide };
+    }
+    const theme = $("manual-theme").value;
+    return { title: $("manual-title").value, intro: $("manual-intro").value, outro: $("manual-outro").value, steps,
+      theme: theme === "standard" ? "" : theme, css: $("manual-css").value };
+  }
+
+  /** Saves the notes a moment after the last key. */
+  function queueManual() {
+    clearTimeout(man.timer);
+    man.timer = setTimeout(flushManual, 600);
+  }
+
+  function flushManual() {
+    if (!man.timer) return;
+    clearTimeout(man.timer);
+    man.timer = 0;
+    if (man.data) send({ op: "manualSave", name: man.case, manual: manualNotes() });
+  }
+
+  function initManual() {
+    $("manual-back").onclick = closeManual;
+    $("manual-show-edit").onclick = () => { man.view = "edit"; showManual(); };
+    $("manual-show-preview").onclick = () => { flushManual(); man.view = "preview"; showManual(); };
+    $("manual-refresh").onclick = () => { flushManual(); send({ op: "manual", name: man.case, refresh: true }); };
+    $("manual-folder").onclick = () => { flushManual(); send({ op: "manualFolder", name: man.case }); };
+    $("manual-copy").onclick = () => { if (man.data) copy(man.data.markdown || "", L.manualCopied); };
+    $("manual-pdf").onclick = () => { flushManual(); send({ op: "manualPdf", name: man.case }); };
+    $("manual-theme").onchange = () => { queueManual(); flushManual(); };
+    $("manual-css-pick").onclick = () => { flushManual(); send({ op: "manualCss", name: man.case }); };
+    $("manual-css-clear").onclick = () => { $("manual-css").value = ""; queueManual(); flushManual(); showManual(); };
+    for (const id of ["manual-title", "manual-intro", "manual-outro"]) $(id).addEventListener("input", queueManual);
   }
 
   function initRun() {
@@ -1613,7 +1859,9 @@
 
   // ------------------------------------------------------------ wizard
 
-  const wz = { books: [] };
+  // creating: the prompt copied when "create" was clicked (a promise of
+  // whether it went onto the clipboard) until the script is made.
+  const wz = { books: [], creating: null };
   const radio = (name) => { const r = document.querySelector(`input[name="${name}"]:checked`); return r ? r.value : ""; };
   const setRadio = (name, v) => { const r = document.querySelector(`input[name="${name}"][value="${v}"]`); if (r) r.checked = true; };
 
@@ -1704,9 +1952,10 @@
     const color = (c) => ({ light: c, dark: c });
     lookForm = {
       type: "init", texts: st.formTexts || {}, lang: st.lang || "ja",
-      description: L.wzPvDescription, submit: L.wzPvSubmit, submitIcon: "ic ic-play",
+      description: L.wzPvDescription,
       accent: color(a.accent), background: color(a.background), radius: RADIUS[$("wz-radius").value] || "",
-      tabs: [], tabIcons: [], groups: [], buttons: [], buttonIcons: [], buttonTooltips: [],
+      tabs: [], tabIcons: [], groups: [], buttons: [L.wzPvSubmit], buttonIcons: ["ic ic-play"], buttonTooltips: [""],
+      buttonVariants: ["primary"], enter: 0,
       fields: [
         { name: "name", label: L.wzPvText, type: "text", value: L.wzPvTextValue, tab: -1, group: -1 },
         { name: "kind", label: L.wzPvSelect, type: "radio", options: [{ value: "a", label: L.wzPvOptionA }, { value: "b", label: L.wzPvOptionB }], value: "a", tab: -1, group: -1 },
@@ -1756,6 +2005,15 @@
       b.error ? b.error : b.modules ? fmt(L.wzModules, b.modules) : L.wzNoMacros)));
     const f = $("wz-folder");
     if (m.dir && (!f.value || f.value === st.home)) f.value = m.dir;
+    // The script is named after the (first) workbook unless a name was typed.
+    const first = wz.books.find((b) => !b.error);
+    const name = $("wz-name");
+    if (first && (!name.value.trim() || name.value === wz.bookName)) {
+      wz.bookName = first.name.replace(/\.[^.]*$/, "");
+      name.value = wz.bookName;
+      setRadio("wz-name-mode", "name");
+      updateWizard();
+    }
   }
 
   function wizardPrompt(m) {
@@ -1764,6 +2022,18 @@
     const n = m.text.length;
     $("wz-count").textContent = fmt(L.wzCount, n, m.file) + (m.attachment ? " " + fmt(L.wzAttachCount, m.attachment) : "") + (n > 15000 ? " " + L.wzLong : "");
     $("wz-result").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // The end of "create": the script was made (copied is the message), or
+  // it failed (null).
+  async function wizardCreated(text, copied) {
+    const done = wz.creating;
+    wz.creating = null;
+    $("wz-create").disabled = false;
+    if (!done || !copied) return;
+    // Copied at the click; tried again if the page could not then.
+    if (!(await done)) await writeClipboard(text);
+    status(copied, "ok");
   }
 
   function initWizard() {
@@ -1786,7 +2056,14 @@
     $("wz-create").onclick = () => {
       const a = answers();
       if (!checkAnswers(a)) return;
+      if (wz.creating) return;
       if (!$("wz-folder").value.trim()) { wizardError(L.wzNeedFolder); return; }
+      // Copied now, while the click allows it: making the script (and the
+      // attachment of a port) can take a while. The button stays off until
+      // it is made, so a second click does not make a second script.
+      wz.creating = writeClipboard($("wz-text").value);
+      $("wz-create").disabled = true;
+      status(L.wzCreating);
       send({ op: "wizardCreate", answers: a, path: $("wz-folder").value.trim(), text: $("wz-text").value });
     };
     $("wz-look-preview").onclick = () => ($("wz-look-box").hidden ? lookPreview() : closeLookPreview());
@@ -1795,6 +2072,36 @@
     $("wz-cancel").onclick = () => { st.wizard = false; setTab("code"); };
     $("w-wizard").onclick = () => openWizard("new");
     $("w-port").onclick = () => openWizard("port");
+  }
+
+  // ------------------------------------------------------------ fitting bars
+
+  // A bar marked fit (.bar.fit) whose buttons do not fit shows their icons
+  // only (.compact); the label is always in the tooltip.
+
+  function fitBar(bar) {
+    bar.classList.remove("compact");
+    if (bar.offsetParent !== null && bar.scrollWidth > bar.clientWidth + 1) bar.classList.add("compact");
+  }
+
+  function initFitBars() {
+    const resized = new ResizeObserver((entries) => { for (const e of entries) fitBar(e.target); });
+    for (const bar of document.querySelectorAll(".bar.fit")) {
+      resized.observe(bar);
+      // A button shown or hidden, the state's text changed.
+      new MutationObserver(() => fitBar(bar)).observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+    }
+  }
+
+  /** The tooltips of the buttons of the fit bars: the label, then the tip. */
+  function fitTips() {
+    for (const b of document.querySelectorAll(".bar.fit button.tool")) {
+      const label = b.querySelector(":scope > span[data-t]");
+      if (!label) continue;
+      const tip = b.dataset.tip ? L[b.dataset.tip] || "" : "";
+      b.title = label.textContent + (tip ? "\n" + tip : "");
+    }
+    for (const bar of document.querySelectorAll(".bar.fit")) fitBar(bar);
   }
 
   // ------------------------------------------------------------ messages
@@ -1807,6 +2114,7 @@
         editor.phrases(L);
         for (const e of document.querySelectorAll("[data-t]")) e.textContent = L[e.dataset.t] || e.dataset.t;
         for (const e of document.querySelectorAll("[data-tip]")) e.title = L[e.dataset.tip] || "";
+        fitTips();
         document.body.dataset.dropHint = L.dropHint || "";
         $("chat-url").placeholder = L.urlShort;
         $("chat-url-start").placeholder = L.urlPlaceholder;
@@ -1907,11 +2215,32 @@
         }
         break;
       case "copy":
+        if (wz.creating && (m.what === "wizard" || m.what === "wizardAttach")) {
+          wizardCreated(m.text, m.what === "wizard" ? L.wzCopied : L.wzCopiedAttach);
+          break;
+        }
         copy(m.text, m.what === "intro" ? L.copiedIntro : m.what === "script" ? L.copiedScript : m.what === "wizard" ? L.wzCopied : m.what === "wizardAttach" ? L.wzCopiedAttach : m.what === "notify" ? L.copiedNotify : m.what === "pick" ? L.copiedPick : m.what === "test" ? L.copiedTest : m.what === "agent" ? L.agentCopied : L.copied);
         break;
       case "runStarted": runStarted(m); updateTests(); break;
       case "testsStarted": testsStarted(); break;
+      case "testRenamed": testRenamed(m); break;
+      case "testsFailed": status(m.message || "", "error"); break;
       case "tests": testsDone(m); break;
+      case "manualStarted": manualStarted(); break;
+      case "manual": manualShown(m); break;
+      case "manualFailed": manualFailed(m); break;
+      case "manualPdfStarted":
+        man.printing = true;
+        status(L.manualPdfMaking);
+        showManual();
+        break;
+      case "manualPdf":
+        man.printing = false;
+        if (m.error) status(fmt(L.manualPdfFailed, m.error), "error");
+        else status(m.message, "ok");
+        if (man.data && m.case === man.case && !m.error) man.data.pdf = true;
+        showManual();
+        break;
       case "output": appendOutput(m.text, m.stream === "stderr" ? "err" : ""); break;
       case "runEnded": runEnded(m); updateTests(); break;
       case "previewForm":
@@ -1942,6 +2271,7 @@
         $("chat-failed").textContent = fmt(L.browserFailed, m.message);
         break;
       case "error":
+        if (wz.creating) wizardCreated("", null);
         status(m.message, "error");
         break;
       case "info":
@@ -1971,6 +2301,7 @@
   initPreview();
   initRun();
   initTests();
+  initManual();
   initWizard();
   initAgent();
   initTabs();
@@ -1984,6 +2315,7 @@
   $("btn-pack").onclick = () => { save(); send({ op: "pack" }); };
   $("lay-reset").onclick = () => { st.layout = defaultLayout(); saveLayout(); applyLayout(); };
   new ResizeObserver(syncBrowser).observe($("chat-view"));
+  initFitBars();
   window.addEventListener("resize", syncBrowser);
   document.addEventListener("visibilitychange", syncBrowser);
   document.addEventListener("keydown", (e) => {

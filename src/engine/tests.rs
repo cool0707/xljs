@@ -101,6 +101,33 @@ fn check_script_output(name: &str, r: &Res) -> Vec<String> {
             ],
             "mock log",
         ),
+        "print.test.js" => {
+            want_in(
+                &r.stderr,
+                &[
+                    r#"print("", 4 pages, 1/1 charts, duplex=default, copies=1, collate=default, color=default, [1-3 297x210, 4-4 182x257])"#,
+                    r#"print("xljs test printer", 4 pages, 1/1 charts, duplex=long, copies=2, collate=false, color=false, [1-3 297x210, 4-4 182x257])"#,
+                    r#"print("", 1 pages, 0/0 charts, duplex=short, copies=1, collate=default, color=default, [1-1 182x257])"#,
+                    r#"print("", 4 pages, 1/1 charts, duplex=long, copies=3, collate=default, color=default"#,
+                    r#"print("xljs simple printer", 4 pages, 1/1 charts, duplex=default, copies=1"#,
+                    "p.pdf\", ",
+                ],
+                "mock log",
+            );
+            let printed = r.stderr.matches("print(").count();
+            if printed != 5 {
+                fails.borrow_mut().push(format!("{name}: {printed} print jobs, not 5"));
+            }
+        }
+        "printpreview.test.js" => {
+            want_in(&r.stderr, &["preview.pdf\", ", "mirrored.pdf\", 4 pages, 1/1 charts, mirrored)"], "mock log");
+            if r.stderr.lines().any(|l| l.contains("preview.pdf\"") && l.contains("mirrored")) {
+                fails.borrow_mut().push(format!("{name}: margins mirrored without the switch"));
+            }
+            if r.stderr.contains("cancelled.pdf") {
+                fails.borrow_mut().push(format!("{name}: a cancelled preview made a PDF"));
+            }
+        }
         "fetchproxy.test.js" => want_in(
             &r.stderr,
             &[
@@ -545,7 +572,7 @@ fn form_icon() {
 /// The skills for Copilot agents (docs/ai/copilot/skills/xljs-*): the
 /// reference split by feature, each skill a handwritten header and some
 /// `## ` sections of reference.md.
-const REFERENCE_SKILLS: [&str; 6] = ["xljs-reference", "xljs-app-design", "xljs-pdf", "xljs-sqlite", "xljs-network", "xljs-chart"];
+const REFERENCE_SKILLS: [&str; 7] = ["xljs-reference", "xljs-excel", "xljs-app-design", "xljs-pdf", "xljs-sqlite", "xljs-network", "xljs-chart"];
 
 /// Splits markdown into the text before the first `## ` heading and the
 /// `## ` sections (heading, text), skipping code blocks.
@@ -575,11 +602,12 @@ fn md_sections(src: &str) -> (String, Vec<(String, String)>) {
 fn ai_docs() {
     let re = regex::Regex::new("(?s)```js\n(.*?)```").unwrap();
     let skills: Vec<_> = REFERENCE_SKILLS.iter().map(|n| (format!("copilot/skills/{n}/SKILL.md"), 30000)).collect();
-    let docs = [("prompt.md".to_string(), 15000), ("reference.md".into(), 0), ("copilot/instructions.md".into(), 8000), ("gemini/instructions.md".into(), 8000), ("chatgpt/instructions.md".into(), 8000), ("claude/instructions.md".into(), 8000), ("copilot/skills/vba-port/SKILL.md".into(), 30000)];
+    let docs = [("prompt.md".to_string(), 15000), ("reference.md".into(), 0), ("copilot/instructions.md".into(), 8000), ("gemini/instructions.md".into(), 8000), ("chatgpt/instructions.md".into(), 8000), ("claude/instructions.md".into(), 8000), ("copilot/skills/vba-port/SKILL.md".into(), 30000), ("coding-agent/xljs-dev/SKILL.md".into(), 30000)];
     for (name, limit) in docs.into_iter().chain(skills) {
         let src = std::fs::read_to_string(repo_path(&format!("docs/ai/{name}"))).unwrap().replace("\r\n", "\n");
-        let n = src.chars().count();
-        assert!(limit == 0 || n <= limit, "{name} is {n} characters; keep it within {limit}");
+        // Copilot counts a line break as two characters (CRLF).
+        let n = src.chars().count() + src.matches('\n').count();
+        assert!(limit == 0 || n <= limit, "{name} is {n} characters (line breaks count two); keep it within {limit}");
         let blocks: Vec<_> = re.captures_iter(&src).collect();
         assert!(!blocks.is_empty(), "{name}: no js code blocks");
         for (i, b) in blocks.iter().enumerate() {
@@ -638,7 +666,7 @@ const KNOWLEDGE_CHATS: [&str; 3] = ["chatgpt", "gemini", "claude"];
 fn knowledge_instructions(copilot: &str) -> String {
     let (first, rest) = copilot.split_once('\n').unwrap();
     assert!(first.starts_with("あなたは「xljs」"), "copilot/instructions.md: the first line changed; update knowledge_instructions");
-    let head = "あなたは「xljs」用のスクリプトを書くアシスタントです。以下の決まりに従って、利用者の業務（Excel・CSV・JSON の集計や変換）を自動化する JavaScript を書いてください。詳しい API は知識のファイルにあります。画面のあるスクリプトを作る・直すときは、コードを書く前に `xljs-app-design.txt`（画面の設計の方針・型・アンチパターン、アプリモード）を必ず読んでください。API の詳細は `xljs-reference.txt`（PDF は `xljs-pdf.txt`、SQLite は `xljs-sqlite.txt`、fetch と Active Directory は `xljs-network.txt`、グラフは `xljs-chart.txt`）、Excel マクロ（VBA）の移植は `vba-port.txt` を必ず参照してください。知識のファイルの中で「スキル `xljs-pdf`」などとあるのは、同じ名前の知識のファイル（`xljs-pdf.txt`）のことです。";
+    let head = "あなたは「xljs」用のスクリプトを書くアシスタントです。以下の決まりに従って、利用者の業務のためのプログラム（Excel・CSV の集計や変換をするツールから、一覧・登録の画面を持つ業務アプリまで）を JavaScript で書いてください。画面のあるスクリプトを作る・直すときは、コードを書く前に `xljs-app-design.txt`（作るものの決め方、画面の設計の方針・型・アンチパターン、アプリモード）を必ず読んでください。API の詳細は `xljs-reference.txt`（Excel は `xljs-excel.txt`、PDF は `xljs-pdf.txt`、SQLite は `xljs-sqlite.txt`、fetch と Active Directory は `xljs-network.txt`、グラフは `xljs-chart.txt`）、Excel マクロ（VBA）の移植は `vba-port.txt` を必ず参照してください。知識のファイルの中で「スキル `xljs-pdf`」などとあるのは、同じ名前の知識のファイル（`xljs-pdf.txt`）のことです。";
     let out = rest
         .replace("8. リファレンスに無い関数やオプションを作らない。", "8. 知識のファイルに無い関数やオプションを作らない。")
         .replace("スキル `xljs-app-design`", "`xljs-app-design.txt`")
@@ -810,7 +838,7 @@ fn dev_form_preview() {
     let f = crate::testutil::tempdir().join("form.json");
     let src = r#"
         console.log("before");
-        await ui.form({ title: "集計", fields: [{ name: "file", label: "ファイル", type: "file", required: true }], onSubmit() { console.log("ran") } });
+        await ui.form({ title: "集計", fields: [{ name: "file", label: "ファイル", type: "file", required: true }], buttons: [{ label: "実行", variant: "primary", onClick() { console.log("ran") } }] });
         console.log("after");"#;
     let r = run_dev(src, "{}", &f.to_string_lossy());
     assert_eq!(r.code, 0, "{} {:?}", r.err_text(), r.stderr);

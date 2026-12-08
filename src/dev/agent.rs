@@ -54,10 +54,10 @@ impl Service {
         t!(&format!("dev.agentWhat.{}", self.id()))
     }
 
-    /// The page that makes one, when there is a fixed one.
+    /// The page that makes one.
     fn create_url(self) -> &'static str {
         match self {
-            Service::M365 => "",
+            Service::M365 => "https://copilot.cloud.microsoft/agents/new",
             Service::Gemini => "https://gemini.google.com/gems/create",
             Service::ChatGpt => "https://chatgpt.com/gpts/editor",
             Service::Claude => "https://claude.ai/projects/create",
@@ -86,8 +86,10 @@ pub fn classify(url: &str) -> Option<(Service, bool)> {
     let param = |name: &str| query.split('&').any(|kv| kv.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(name)));
     let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     if on("cloud.microsoft") || on("microsoft365.com") || on("office.com") {
-        // An agent's chat: ?titleId=T_... (or a path under /agent(s)).
-        return Some((Service::M365, param("titleId") || seg("agent") || seg("agents")));
+        // An agent's chat: ?titleId=T_... (or a path under /agent(s));
+        // /agents/new is the page that makes one.
+        let new = segs.len() == 2 && segs[0] == "agents" && segs[1] == "new";
+        return Some((Service::M365, param("titleId") || (!new && (seg("agent") || seg("agents")))));
     }
     if host == "gemini.google.com" {
         return Some((Service::Gemini, seg("gem")));
@@ -109,7 +111,7 @@ pub fn doc(path: &str) -> Option<&'static str> {
 
 /// The skills for Copilot's agents (docs/ai/copilot/skills), in the order
 /// they are offered.
-const SKILLS: &[&str] = &["xljs-reference", "xljs-app-design", "xljs-pdf", "xljs-sqlite", "xljs-network", "xljs-chart", "vba-port"];
+const SKILLS: &[&str] = &["xljs-reference", "xljs-excel", "xljs-app-design", "xljs-pdf", "xljs-sqlite", "xljs-network", "xljs-chart", "vba-port"];
 
 /// The description in a skill's front matter.
 fn skill_description(text: &str) -> String {
@@ -188,7 +190,9 @@ pub fn write_for_drag(dir: &Path, file: &str, name: &str) -> Result<PathBuf> {
     if !plain_relative(name) {
         return Err(err!("dev.agentNoFile", name));
     }
-    let out = dir.join(name);
+    // Joined part by part: a "/" left in the path (dir\skill/SKILL.md on
+    // Windows) makes SHParseDisplayName fail, and the drag never starts.
+    let out = name.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|e| crate::Error::path("mkdir", parent.to_string_lossy(), e))?;
     }
@@ -208,6 +212,7 @@ mod tests {
             ("https://m365.cloud.microsoft/chat/?titleId=T_0123&source=embedded-builder", Some((Service::M365, true))),
             ("https://www.microsoft365.com/chat/agents/abc", Some((Service::M365, true))),
             ("https://copilot.cloud.microsoft/", Some((Service::M365, false))),
+            ("https://copilot.cloud.microsoft/agents/new", Some((Service::M365, false))),
             ("https://gemini.google.com/app", Some((Service::Gemini, false))),
             ("https://gemini.google.com/app/0a1b2c", Some((Service::Gemini, false))),
             ("https://gemini.google.com/gem/9f8e7d", Some((Service::Gemini, true))),
@@ -275,6 +280,9 @@ mod tests {
         let d = crate::testutil::tempdir();
         let p = write_for_drag(&d, "copilot/skills/xljs-pdf/SKILL.md", "xljs-pdf/SKILL.md").unwrap();
         assert_eq!(p, d.join("xljs-pdf").join("SKILL.md"));
+        // The shell takes no "/" in a path.
+        #[cfg(windows)]
+        assert!(!p.to_string_lossy().contains('/'), "{}", p.display());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), doc("copilot/skills/xljs-pdf/SKILL.md").unwrap());
         assert!(write_for_drag(&d, "nothing.md", "x.md").is_err());
         assert!(write_for_drag(&d, "prompt.md", "../x.md").is_err());

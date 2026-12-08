@@ -49,6 +49,10 @@ pub const DEV_PAGE: &str = "dev.html";
 /// preview.
 const PROJECT_PREFIX: &str = "_project/";
 
+/// The path under ASSET_ORIGIN that serves the manuals of the test cases
+/// (`_manual/<case>/<file>` is `.xljs/tests/<case>/manual/<file>`).
+const MANUAL_PREFIX: &str = "_manual/";
+
 /// The AI chats offered on the start of the chat pane: (name, URL, icon).
 /// The icon is a class of the bundled Font Awesome brands (dev.css colors
 /// it per service).
@@ -183,6 +187,8 @@ pub enum Event {
     Run(RunEvent),
     /// From the process that runs the test cases (xljs test).
     Test(RunEvent),
+    /// The PDF of a case's manual is written (its path) or failed.
+    ManualPdf { case: String, result: std::result::Result<String, String> },
     Closed,
 }
 
@@ -242,6 +248,14 @@ impl AssetFs for DevAssets {
         {
             return std::fs::read(dir.join(rest));
         }
+        if let Some(rest) = name.strip_prefix(MANUAL_PREFIX)
+            && let Some(dir) = self.dir.lock().unwrap().clone()
+            && crate::meta::assets_valid_path(rest)
+            && !rest.split('/').any(|p| p.starts_with('.'))
+            && let Some((case, file)) = rest.split_once('/')
+        {
+            return std::fs::read(crate::testing::manual::folder(&dir.join(crate::testing::TESTS_DIR).join(case)).join(file));
+        }
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, name.to_string()))
     }
     fn files(&self, _root: &str) -> std::io::Result<Vec<String>> {
@@ -266,6 +280,11 @@ struct Testing {
     stderr: String,
     /// The run approves what it gives: all the cases run again afterwards.
     approve: bool,
+    /// The run makes the manual of this case (xljs test --manual).
+    manual: String,
+    /// The run is of one case or run only ("case/", "case/variant"): what
+    /// it gives replaces those of the outcomes shown.
+    only: String,
 }
 
 struct Running {
@@ -345,7 +364,7 @@ struct Request {
     scale: f64,
     /// The parts of the browser pane under a menu of the page (show).
     holes: Vec<[f64; 4]>,
-    /// The new name of the file (apply).
+    /// The new name of the file (apply), of the case or variant (testRename).
     rename: String,
     /// What to copy (intro): "prompt" (the instructions alone), "script"
     /// (the current script alone) or "" (both).
@@ -361,6 +380,10 @@ struct Request {
     /// A test case or one of its runs ("case", "case/variant"; testApprove,
     /// testPrompt), or the name of the case to record (testRecord).
     name: String,
+    /// The notes of a manual (manualSave).
+    manual: crate::testing::manual::Notes,
+    /// Makes the manual again (manual).
+    refresh: bool,
 }
 
 /// The state of the development window.
@@ -416,6 +439,15 @@ impl Session {
             Event::Browser(b) => self.browser_event(b),
             Event::Run(r) => self.run_event(r),
             Event::Test(r) => self.test_event(r),
+            Event::ManualPdf { case, result } => match result {
+                Ok(file) => {
+                    self.post(json!({"type": "manualPdf", "case": case, "file": file, "message": t!("manual.pdfMade", file)}));
+                    if let Err(e) = self.u.open_path(&file) {
+                        self.fail(&e);
+                    }
+                }
+                Err(message) => self.post(json!({"type": "manualPdf", "case": case, "error": message})),
+            },
         }
         true
     }
@@ -508,14 +540,13 @@ impl Session {
                 // The AI's answer is in place: does the script still do what it did?
                 self.auto_tests();
             }
-            "tests" => self.start_tests("", false)?,
+            // All the cases, or one ("case/" = its own answers, "case/variant").
+            "tests" => self.start_tests(&r.name, false)?,
             "testApprove" => self.start_tests(&r.name, true)?,
             "testRecord" => self.start_record(&r.name)?,
             "testSuggest" => {
                 // Variants that try the edges of the form's fields; then all runs again.
-                if let Some(t) = self.testing.take() {
-                    t.run.kill();
-                }
+                self.stop_testing();
                 let p = self.project()?.clone();
                 let mut args = self.o.run_args.clone();
                 args.extend(["test".to_string(), "--suggest".to_string(), r.name.clone(), p.entry.to_string_lossy().into_owned()]);
@@ -523,7 +554,7 @@ impl Session {
                 self.next_run += 1;
                 self.post(json!({"type": "testsStarted", "runs": 1, "approve": false}));
                 let run = Run::start(&self.o.exe, &args, &p.dir, &[], id, self.tx.clone(), Event::Test)?;
-                self.testing = Some(Testing { run, stdout: String::new(), stderr: String::new(), approve: true });
+                self.testing = Some(Testing { run, stdout: String::new(), stderr: String::new(), approve: true, manual: String::new(), only: String::new() });
             }
             "testRemove" => {
                 let p = self.project()?.clone();
@@ -535,12 +566,90 @@ impl Session {
                 crate::testing::remove(&p.entry.to_string_lossy(), case, variant)?;
                 self.auto_tests();
             }
+            "testRename" => {
+                let p = self.project()?.clone();
+                let (case, variant) = r.name.split_once('/').unwrap_or((r.name.as_str(), ""));
+                let new = r.rename.trim();
+                crate::testing::rename(&p.entry.to_string_lossy(), case, variant, new)?;
+                // The outcomes shown take the new name; nothing needs to run again.
+                let (old, to) = if variant.is_empty() { (format!("{case}/"), format!("{new}/")) } else { (r.name.clone(), format!("{case}/{new}")) };
+                for o in &mut self.tests {
+                    let Some(m) = o.as_object_mut() else { continue };
+                    let name = m.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    if variant.is_empty() && m.get("case").and_then(Value::as_str) == Some(case) {
+                        m.insert("case".into(), new.into());
+                        m.insert("name".into(), format!("{new}/{}", name.split_once('/').map_or("", |x| x.1)).into());
+                    } else if name == old {
+                        m.insert("variant".into(), new.into());
+                        m.insert("name".into(), to.clone().into());
+                    }
+                }
+                self.post(json!({"type": "testRenamed", "from": old, "to": to, "case": variant.is_empty()}));
+                self.post_tests();
+            }
             "testPrompt" => {
                 let p = self.project()?;
                 let Some(o) = self.tests.iter().find(|o| o["name"] == r.name.as_str()) else { return Ok(()) };
                 let lines: Vec<String> = o["lines"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 let text = report::test_prompt(p, &r.name, o["status"].as_str().unwrap_or(""), &lines);
                 self.post(json!({"type": "copy", "what": "test", "text": text}));
+            }
+            "manual" => {
+                // The manual of a case: as made before, or made now (pictures and all).
+                let dir = self.case_dir(&r.name)?;
+                if !r.refresh && crate::testing::manual::load_made(&dir).is_some() {
+                    self.post_manual(&r.name)?;
+                } else {
+                    self.start_manual(&r.name)?;
+                }
+            }
+            "manualSave" => {
+                let dir = self.case_dir(&r.name)?;
+                crate::testing::manual::save_notes(&dir, &r.manual)?;
+                // A CSS file that cannot be read: the notes are kept all the same.
+                let written = crate::testing::manual::write_markdown(&dir);
+                self.post_manual(&r.name)?;
+                written?;
+            }
+            "manualCss" => {
+                // A CSS file over the look: relative to the script's folder when it is in it.
+                let p = self.project()?.clone();
+                let dir = self.case_dir(&r.name)?;
+                let chosen = self.u.open_files(&PickerOptions {
+                    title: t!("dev.manualCssTitle"),
+                    start_in: p.dir.to_string_lossy().into_owned(),
+                    filters: vec![FileFilter { description: "CSS".into(), patterns: vec!["*.css".into()] }],
+                    ..Default::default()
+                });
+                let Some(file) = chosen.into_iter().next() else { return Ok(()) };
+                let file = PathBuf::from(file);
+                let css = match file.strip_prefix(&p.dir) {
+                    Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+                    Err(_) => file.to_string_lossy().into_owned(),
+                };
+                let mut notes = crate::testing::manual::load_notes(&dir)?;
+                notes.css = css;
+                crate::testing::manual::save_notes(&dir, &notes)?;
+                let written = crate::testing::manual::write_markdown(&dir);
+                self.post_manual(&r.name)?;
+                written?;
+            }
+            "manualPdf" => {
+                let name = r.name.trim_end_matches('/').to_string();
+                let dir = self.case_dir(&name)?;
+                let job = crate::testing::manual::pdf_job(&dir)?;
+                self.post(json!({"type": "manualPdfStarted", "case": name}));
+                let tx = self.tx.clone();
+                let file = job.path.clone();
+                self.u.print_pdf(job, Box::new(move |r| {
+                    let result = r.map(|_| file).map_err(|e| i18n::error(&e));
+                    let _ = tx.send(Event::ManualPdf { case: name, result });
+                }));
+            }
+            "manualFolder" => {
+                let dir = self.case_dir(&r.name)?;
+                let md = crate::testing::manual::markdown_path(&dir);
+                self.u.show_in_folder(&[md.to_string_lossy().into_owned()])?;
             }
             "versions" => self.post_versions(&r.file),
             "version" => {
@@ -1071,9 +1180,10 @@ fn write_template(p: &Path, tpl: Template) -> Result<()> {
         Template::Form => {
             let js_title = serde_json::to_string(&title).unwrap_or_default();
             write_text(p, &format!(
-                "// ==xljs==\n// @title {title}\n// ==/xljs==\n\n// {}\nconst values = await ui.form({{\n  title: {js_title},\n  fields: [\n    {{ name: \"name\", label: {}, required: true }},\n  ],\n  submit: \"OK\",\n}});\nif (values) {{\n  alert({});\n}}\n",
+                "// ==xljs==\n// @title {title}\n// ==/xljs==\n\n// {}\nawait ui.form({{\n  title: {js_title},\n  fields: [\n    {{ name: \"name\", label: {}, required: true }},\n  ],\n  buttons: [\n    {{ label: {}, variant: \"primary\", onClick(values, form) {{\n      form.log({});\n    }} }},\n  ],\n}});\n",
                 t!("dev.templateFormComment"),
                 serde_json::to_string(&t!("dev.templateFormLabel")).unwrap_or_default(),
+                serde_json::to_string(&t!("dev.templateFormSubmit")).unwrap_or_default(),
                 format!("`{}`", t!("dev.templateFormHello", "${values.name}")),
             ))?;
         }
@@ -1252,9 +1362,7 @@ impl Session {
         if let Some(r) = self.running.take() {
             r.run.kill();
         }
-        if let Some(t) = self.testing.take() {
-            t.run.kill();
-        }
+        self.stop_testing();
     }
 
     // ---- test cases (crate::testing) ----
@@ -1282,9 +1390,7 @@ impl Session {
     /// A run that is still going is given up. Without cases the page is
     /// told so and nothing runs.
     fn start_tests(&mut self, only: &str, approve: bool) -> Result<()> {
-        if let Some(t) = self.testing.take() {
-            t.run.kill();
-        }
+        self.stop_testing();
         let p = self.project()?.clone();
         let cases = self.test_cases()?;
         if cases.is_empty() {
@@ -1306,7 +1412,8 @@ impl Session {
         let runs: usize = cases.iter().map(|c| 1 + c.variants.len()).sum();
         self.post(json!({"type": "testsStarted", "runs": runs, "approve": approve}));
         let run = Run::start(&self.o.exe, &args, &p.dir, &[], id, self.tx.clone(), Event::Test)?;
-        self.testing = Some(Testing { run, stdout: String::new(), stderr: String::new(), approve });
+        let only = if approve { String::new() } else { only.to_string() };
+        self.testing = Some(Testing { run, stdout: String::new(), stderr: String::new(), approve, manual: String::new(), only });
         Ok(())
     }
 
@@ -1319,21 +1426,32 @@ impl Session {
             }
             RunEvent::Exited { id, .. } => {
                 let Some(t) = self.testing.take_if(|t| t.run.id == id) else { return };
+                if !t.manual.is_empty() {
+                    self.manual_finished(&t.manual, &t.stdout, &t.stderr);
+                    return;
+                }
                 if t.approve {
                     // Show all the cases as they are now.
                     self.auto_tests();
                     return;
                 }
-                self.tests_finished(&t.stdout, &t.stderr);
+                self.tests_finished(&t.stdout, &t.stderr, &t.only);
             }
         }
     }
 
     /// Tells the page what xljs test --json gave: its report (stdout), or
     /// what kept it from running (stderr).
-    fn tests_finished(&mut self, stdout: &str, stderr: &str) {
+    fn tests_finished(&mut self, stdout: &str, stderr: &str, only: &str) {
         let report = stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v.get("outcomes").is_some()));
         let Some(mut report) = report else {
+            if !only.is_empty() {
+                // The others shown stay; what kept this one from running is told.
+                let message = report::last_error(stderr);
+                self.post(json!({"type": "testsFailed", "message": if message.is_empty() { stderr.trim().to_string() } else { message }}));
+                self.post_tests();
+                return;
+            }
             self.tests.clear();
             let message = report::last_error(stderr);
             self.post(json!({"type": "tests", "error": if message.is_empty() { stderr.trim().to_string() } else { message }}));
@@ -1351,10 +1469,111 @@ impl Session {
                 m.insert("name".into(), name.into());
             }
         }
+        if !only.is_empty() && !self.tests.is_empty() {
+            // Over the outcomes shown: the runs of the case in place, the others as they were.
+            let ran = |o: &Value| o["name"] == only || (!only.contains('/') && o["case"] == only);
+            let mut merged = Vec::new();
+            let mut fresh = Some(outcomes);
+            for o in std::mem::take(&mut self.tests) {
+                if ran(&o) {
+                    if let Some(f) = fresh.take() {
+                        merged.extend(f);
+                    }
+                } else {
+                    merged.push(o);
+                }
+            }
+            merged.extend(fresh.into_iter().flatten());
+            self.tests = merged;
+            self.post_tests();
+            return;
+        }
         self.tests = outcomes.clone();
         report["type"] = "tests".into();
         report["outcomes"] = outcomes.into();
         self.post(report);
+    }
+
+    /// Tells the page the outcomes shown (self.tests) with their counts.
+    fn post_tests(&self) {
+        let count = |s: &str| self.tests.iter().filter(|o| o["status"] == s).count();
+        self.post(json!({
+            "type": "tests", "pass": count("pass"), "fail": count("fail"), "new": count("new"), "problem": count("problem"),
+            "outcomes": self.tests,
+        }));
+    }
+
+    /// Stops the run of the cases (or of a manual: the page learns it stopped).
+    fn stop_testing(&mut self) {
+        if let Some(t) = self.testing.take() {
+            t.run.kill();
+            if !t.manual.is_empty() {
+                self.post(json!({"type": "manualFailed", "case": t.manual, "message": t!("dev.manualStopped")}));
+            }
+        }
+    }
+
+    /// The folder of the script's case named name.
+    fn case_dir(&self, name: &str) -> Result<PathBuf> {
+        let name = name.trim_end_matches('/');
+        self.test_cases()?.into_iter().find(|c| c.name == name).map(|c| c.dir).ok_or_else(|| err!("test.noSuchCase", name))
+    }
+
+    /// Makes the manual of a case in another process (xljs test --manual),
+    /// which takes the pictures of the screens.
+    fn start_manual(&mut self, name: &str) -> Result<()> {
+        self.stop_testing();
+        let p = self.project()?.clone();
+        let name = name.trim_end_matches('/').to_string();
+        let mut args = self.o.run_args.clone();
+        args.extend(["test".to_string(), "--manual".to_string(), name.clone(), "--json".to_string(), p.entry.to_string_lossy().into_owned()]);
+        let id = self.next_run;
+        self.next_run += 1;
+        self.post(json!({"type": "manualStarted", "case": name}));
+        let run = Run::start(&self.o.exe, &args, &p.dir, &[], id, self.tx.clone(), Event::Test)?;
+        self.testing = Some(Testing { run, stdout: String::new(), stderr: String::new(), approve: false, manual: name, only: String::new() });
+        Ok(())
+    }
+
+    /// Shows the manual xljs test --manual made, or why it could not.
+    fn manual_finished(&mut self, name: &str, stdout: &str, stderr: &str) {
+        let report = stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v.get("made").is_some()));
+        if report.is_none() {
+            let message = report::last_error(stderr);
+            self.post(json!({"type": "manualFailed", "case": name, "message": if message.is_empty() { stderr.trim().to_string() } else { message }}));
+            return;
+        }
+        if let Err(e) = self.post_manual(name) {
+            self.fail(&e);
+        }
+    }
+
+    /// Tells the page the manual of a case: its steps with their notes and
+    /// pictures, and the Markdown.
+    fn post_manual(&self, name: &str) -> Result<()> {
+        use crate::testing::manual;
+        let name = name.trim_end_matches('/');
+        let dir = self.case_dir(name)?;
+        let made = manual::load_made(&dir).ok_or_else(|| err!("manual.notMade"))?;
+        let notes = manual::load_notes(&dir)?;
+        let md = manual::markdown_path(&dir);
+        let markdown = std::fs::read_to_string(&md).unwrap_or_else(|_| manual::markdown(&made, &notes));
+        // The pictures change when the manual is made again.
+        let stamp = std::fs::metadata(manual::folder(&dir).join("steps.json")).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
+        let steps: Vec<Value> = made.steps.iter().map(|s| {
+            let n = notes.steps.get(&s.id).cloned().unwrap_or_default();
+            json!({"id": s.id, "heading": s.heading, "text": s.text, "images": s.images, "note": n.note, "hide": n.hide})
+        }).collect();
+        self.post(json!({
+            "type": "manual", "case": name, "title": notes.title, "intro": notes.intro, "outro": notes.outro,
+            "steps": steps, "results": made.results, "failed": made.failed, "markdown": markdown,
+            "file": md.to_string_lossy(), "stamp": stamp,
+            "theme": notes.theme, "css": notes.css, "themes": manual::THEMES,
+            "page": manual::html_path(&dir).file_name().map(|n| n.to_string_lossy().into_owned()),
+            "pdf": manual::pdf_path(&dir).is_file(),
+        }));
+        Ok(())
     }
 
     /// Runs the script as usual, recording the answers as a new test case

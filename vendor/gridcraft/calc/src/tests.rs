@@ -2975,3 +2975,97 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+/// xljs: functions the host defines (`Calc::user_functions`).
+#[test]
+fn user_defined_functions() {
+    use crate::{UserArg, UserCall, UserFunctions, UserFunctionsSlot};
+    use std::sync::Mutex;
+    struct Udfs(Mutex<Vec<String>>);
+    impl UserFunctions for Udfs {
+        fn has(&self, name: &str) -> bool {
+            ["TWICE", "ARGS", "SUM"].iter().any(|n| n.eq_ignore_ascii_case(name))
+        }
+        fn call(&self, call: &UserCall) -> Option<Value> {
+            self.0.lock().unwrap().push(format!("{}@{}", call.name, call.at));
+            match call.name.to_ascii_uppercase().as_str() {
+                "TWICE" => match call.args.first() {
+                    Some(UserArg::Ref { value, .. } | UserArg::Value(value)) => {
+                        Some(Value::Number(value.as_f64().unwrap_or(0.0) * 2.0))
+                    }
+                    _ => Some(Value::Error(CellError::Value)),
+                },
+                "ARGS" => Some(Value::text(
+                    call.args
+                        .iter()
+                        .map(|a| match a {
+                            UserArg::Missing => "missing".to_string(),
+                            UserArg::Value(_) => "value".to_string(),
+                            UserArg::Ref { areas, .. } => format!("ref{}", areas.len()),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                )),
+                _ => Some(Value::text("udf")),
+            }
+        }
+    }
+    let udfs = std::sync::Arc::new(Udfs(Mutex::new(Vec::new())));
+    let mut t = T::new();
+    t.calc.user_functions = UserFunctionsSlot(Some(udfs.clone()));
+    t.set("A1", "21");
+    t.set("B1", "=Twice(A1)+1");
+    assert_eq!(t.num("B1"), 43.0);
+    // Its references are its precedents.
+    t.set("A1", "5");
+    assert_eq!(t.num("B1"), 11.0);
+    t.set("B2", "=ARGS(1,,A1:A2,(A1,A2))");
+    assert_eq!(t.get("B2"), Value::text("value,missing,ref1,ref2"));
+    // A worksheet function stays the worksheet function; `_xludf.` names the user's.
+    t.set("B3", "=SUM(1,2)");
+    assert_eq!(t.num("B3"), 3.0);
+    t.set("B4", "=_xludf.SUM(1,2)");
+    assert_eq!(t.get("B4"), Value::text("udf"));
+    // A name the host does not have stays #NAME?.
+    t.set("B5", "=NOSUCHFN(1)");
+    assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    assert!(udfs.0.lock().unwrap().iter().any(|c| c == "TWICE@B1"), "{:?}", udfs.0.lock().unwrap());
+    // Not volatile: a cell its arguments do not refer to calculates it not again.
+    let before = udfs.0.lock().unwrap().iter().filter(|c| *c == "TWICE@B1").count();
+    t.set("C9", "1");
+    let after = udfs.0.lock().unwrap().iter().filter(|c| *c == "TWICE@B1").count();
+    assert_eq!(before, after);
+    // A LAMBDA a LET variable holds is called as before.
+    t.set("B6", "=LET(f,LAMBDA(x,x*3),f(A1))");
+    assert_eq!(t.num("B6"), 15.0);
+    t.set("A1", "2");
+    assert_eq!(t.num("B6"), 6.0);
+}
+
+// xljs: `Calc::changes`.
+#[test]
+fn the_cells_a_calculation_changed_are_listed_when_asked() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=A1*2");
+    t.set("C1", "=B1+1");
+    t.set("D1", "=10");
+    t.set("A3", "=SEQUENCE(2,2)");
+    // Not asked: nothing is kept.
+    assert!(t.calc.changes.is_none());
+    t.calc.changes = Some(Vec::new());
+    t.set("A1", "5");
+    let mut got = t.calc.changes.replace(Vec::new()).unwrap();
+    got.sort_by_key(|(_, r)| (r.start.row, r.start.col));
+    // What reads A1, not A1 itself (the host wrote it) nor the formulas that read nothing of it.
+    assert_eq!(got, vec![(0, gridcraft_core::RangeRef::new(c("B1"), c("B1"))), (0, gridcraft_core::RangeRef::new(c("C1"), c("C1")))]);
+    // The same value again: the formulas give what they gave.
+    t.set("A1", "5");
+    assert_eq!(t.calc.changes.replace(Vec::new()).unwrap(), vec![]);
+    // A spill that goes with its formula, and one laid out.
+    t.set("A3", "7");
+    assert_eq!(t.calc.changes.replace(Vec::new()).unwrap(), vec![(0, gridcraft_core::RangeRef::new(c("A3"), c("B4")))]);
+    t.set("A6", "=SEQUENCE(1,3)");
+    let got = t.calc.changes.replace(Vec::new()).unwrap();
+    assert!(got.contains(&(0, gridcraft_core::RangeRef::new(c("A6"), c("C6")))), "{got:?}");
+}
