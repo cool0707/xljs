@@ -38,7 +38,15 @@ const MAX_PRECEDENT_NODES: usize = 1_000_000;
 /// (`1+1+…`, about 4,000 levels deep) never recurses. Past [`MAX_PRECEDENT_NODES`] the result
 /// is conservative: `dynamic` is set so the formula recalculates every time.
 pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
-    let mut c = Precedents { wb, sheet, out: Vec::new(), dynamic: false, boxes: Vec::new() };
+    let mut lambdas = false;
+    e.walk(&mut |x| {
+        if let Expr::Call(n, _) = x
+            && (n == "LET" || n == "LAMBDA")
+        {
+            lambdas = true;
+        }
+    });
+    let mut c = Precedents { wb, sheet, out: Vec::new(), dynamic: false, boxes: Vec::new(), lambdas };
     c.collect(e);
     (c.out, c.dynamic)
 }
@@ -68,6 +76,8 @@ struct Precedents<'w> {
     dynamic: bool,
     /// Per-sheet bounding boxes, one list per range operator (`A1:INDEX(…)`) met so far.
     boxes: Vec<Vec<Area>>,
+    /// xljs: the formula has a LET or a LAMBDA (whose variables may hold a LAMBDA to call).
+    lambdas: bool,
 }
 
 impl Precedents<'_> {
@@ -142,7 +152,17 @@ impl Precedents<'_> {
                 self.dynamic = true
             }
             Expr::Name(_) | Expr::Struct(_) => self.dynamic = true,
-            Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => self.dynamic = true,
+            // xljs: a call of a name that is no worksheet function: a LAMBDA a defined name or a
+            // LET/LAMBDA variable holds (its cells are known when it runs), else a user-defined
+            // function (`Calc::user_functions`), which depends on its arguments only as Excel's
+            // that are not volatile do (or nothing: `#NAME?`).
+            Expr::Call(n, _)
+                if gridcraft_functions::lookup(n).is_none()
+                    && !is_special(n)
+                    && (self.lambdas || self.wb.name(n, self.sheet).is_some()) =>
+            {
+                self.dynamic = true
+            }
             // A range ending in a function's result (`A1:INDEX(B1:B9,n)`), or a chain of plain
             // references the parser can't fold into one (`A1:B2:C3`), covers the cells between the
             // references inside it, not only those references. Both operands are visited once,

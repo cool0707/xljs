@@ -67,7 +67,10 @@ Each change is marked with a comment that starts with `xljs:`.
   name holding a LAMBDA goes to `Host::user_function` (`eval/call.rs`, `user_call`), which the
   recalculation's host (`recalc/pass_host.rs`) passes to them. References are passed as
   references with their values; `_xludf.` is taken off the name. Without them, such a call is
-  `#NAME?` as before.
+  `#NAME?` as before. A call to such a name no longer makes its formula dynamic (calculated on
+  every change, `eval/special.rs`, `precedents`) unless a defined name has that name or the
+  formula has a LET or a LAMBDA: a user-defined function depends on its arguments only, as
+  Excel's that are not volatile.
 
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.

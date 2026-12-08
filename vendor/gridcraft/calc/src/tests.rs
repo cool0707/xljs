@@ -3030,4 +3030,14 @@ fn user_defined_functions() {
     t.set("B5", "=NOSUCHFN(1)");
     assert_eq!(t.get("B5"), Value::Error(CellError::Name));
     assert!(udfs.0.lock().unwrap().iter().any(|c| c == "TWICE@B1"), "{:?}", udfs.0.lock().unwrap());
+    // Not volatile: a cell its arguments do not refer to calculates it not again.
+    let before = udfs.0.lock().unwrap().iter().filter(|c| *c == "TWICE@B1").count();
+    t.set("C9", "1");
+    let after = udfs.0.lock().unwrap().iter().filter(|c| *c == "TWICE@B1").count();
+    assert_eq!(before, after);
+    // A LAMBDA a LET variable holds is called as before.
+    t.set("B6", "=LET(f,LAMBDA(x,x*3),f(A1))");
+    assert_eq!(t.num("B6"), 15.0);
+    t.set("A1", "2");
+    assert_eq!(t.num("B6"), 6.0);
 }
