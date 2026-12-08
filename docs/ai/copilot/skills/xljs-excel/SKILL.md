@@ -44,7 +44,7 @@ xljs の Excel の読み書きです。基本の API（ファイル・CSV・JSON
 - `find` に渡すもの: 文字列（セル全体の一致。全角半角・大文字小文字・空白の違いは区別しない。`{ match: "partial" }` で一部、`{ strict: true }` で区別）、正規表現、数値・`Date`、関数 `(cell) => 真偽`。`{ visibleOnly: true }` で非表示の行・列を除く。
 - `pick` の条件: 見出しの文字列（全角半角・空白の違いは区別しない）、正規表現、位置（0 から）、`{ header, nth, offset, optional }`。見つからない見出しはエラー（`optional: true` で `null`）。
 - 結合セルは、中のどのセルを指定しても左上のセルとして読み書きする（`A1:C1` が結合なら `cell("B1").value` は A1 の値）。`toRowObjects`・`toArrays` は結合のどの行・列にも同じ値を返す（縦に結合した「部署」は各行に入る）。結合セルからの `offset` は範囲の端から数える。
-- 数式セルの `value` は保存された計算結果。書いたら `book.calculate()` で入る（`skipped` は計算できないもの）。`cell.calc()` は数式 1 つの結果。`=FILTER(...)` はスピルする。
+- 数式セルの `value` は保存された計算結果。書いたら `book.calculate()` で入る（`skipped` は計算できないもの）。`cell.calc()` は数式 1 つの結果。`=FILTER(...)` はスピルする。計算シート（見積・積算など）は数式を訳さず、入力セルに書いて `book.calculate()` し結果を読む（元のブックは保存しない）。
 
 ```js
 const name = sheet.find("氏名")?.offset(0, 1).value;         // 見出しの右のセル（帳票から値を拾う）

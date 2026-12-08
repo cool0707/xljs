@@ -21,6 +21,7 @@
 | `xlsx-to-pdf.xljs` | Excel → PDF | Excel ファイルを印刷したときと同じページ設定・グラフ付きで PDF にする（`book.toPdf`） | `data/売上レポート.xlsx`・`data/売上/*.xlsx` |
 | `xlsx-print-preview.xljs` | 印刷・PDF（プレビュー付き） | ブックの印刷プレビューで用紙・向き・拡大縮小・余白・シートを選んでから、プリンターで印刷するか PDF に出力する（`book.print` の `preview`・`book.printPreview`・`book.printPages`・`xljs.printers`） | `data/売上レポート.xlsx` |
 | `pdf-merge-stamp.xljs` | PDF の編集（`pdf`） | 複数の PDF を結合し、表紙・ページ番号・透かしを入れる（`pdf.merge`・`insertBlankPage`・`addText`） | `data/資料/*.pdf` |
+| `xlsx-calc-estimate.xljs` | 数式の計算（`book.calculate()`） | 積算ブックの「工事一覧」から選んだ工事ごとに、値を「計算」シートの入力欄に入れて計算し、計算シートの見た目のまま工事費内訳書と総括を作る。計算式はブックの数式のままなので、率や項目は Excel で計算シートを直せば反映される | `data/積算.xlsx` |
 | `xlsx-style-report.xljs` | Excel の書式 | フォント・罫線・塗りつぶし・表示形式・セル結合・ウィンドウ枠の固定などを使った帳票 |  |
 | `ad-account-report.xljs` | Active Directory（`ad`） | 自分の所属するグループの中の、無効・ロックアウト中・パスワード期限切れのアカウントと使われていないコンピューターを Excel に書き出す（`ad.me`・`ad.search` の `memberOf` と `limit`・`ui.withProgress`。ドメイン全体は検索しない） |  |
 | `pack-drop-xlsx-to-csv.xljs` | exe 化（`xljs pack`） | exe にドロップした Excel を CSV に変換する（`xljs.args`） | `data/売上/*.xlsx` |
