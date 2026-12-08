@@ -85,6 +85,8 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
+    /// xljs: the functions the host defines (`Calc::user_functions`).
+    user: crate::UserFunctionsSlot,
 }
 
 impl<'a> PassHost<'a> {
@@ -123,7 +125,14 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             sums: HashMap::default(),
             python: HashMap::default(),
+            user: crate::UserFunctionsSlot::default(),
         }
+    }
+
+    /// xljs: the functions the host defines.
+    pub(super) fn with_user(mut self, user: crate::UserFunctionsSlot) -> Self {
+        self.user = user;
+        self
     }
 
     /// Adds the dirty Python cells of the pass and their kept results: like the formulas, they
@@ -554,6 +563,9 @@ impl Host for PassHost<'_> {
     }
     fn stack_exhausted(&mut self) {
         self.out_of_stack = true;
+    }
+    fn user_function(&mut self, call: &crate::UserCall) -> Option<Value> {
+        self.user.call(call)
     }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
         let k = (sheet, anchor);
