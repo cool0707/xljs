@@ -41,7 +41,9 @@ Each change is marked with a comment that starts with `xljs:`.
   `pub(crate)`; `tables.rs` is the list of functions that take the `_xlfn.` prefix, cut out of
   `crates/xlsx/src/tables.rs`.
 - **`calc/src/recalc.rs`**: `Calc::seed`, so that `RAND()` does not draw the same numbers in
-  every run.
+  every run. `Calc::changes`: while it is `Some`, the cells whose values a calculation
+  changed (the results of formulas, the areas spills filled or left) are listed in it, for a host
+  that draws only what changed (RAS on web).
 - **`numfmt/src/parse.rs`, `render.rs`**: the Japanese date parts: `aaa` / `aaaa` (weekday),
   `g` / `gg` / `ggg` (era), `e` / `ee` (year in the era; GridCraft read `e` as the four-digit
   year) and `[$-ja-JP-x-gannen]` (元年). One assertion of `tests.rs` follows, with new ones.

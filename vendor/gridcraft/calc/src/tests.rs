@@ -3041,3 +3041,31 @@ fn user_defined_functions() {
     t.set("A1", "2");
     assert_eq!(t.num("B6"), 6.0);
 }
+
+// xljs: `Calc::changes`.
+#[test]
+fn the_cells_a_calculation_changed_are_listed_when_asked() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=A1*2");
+    t.set("C1", "=B1+1");
+    t.set("D1", "=10");
+    t.set("A3", "=SEQUENCE(2,2)");
+    // Not asked: nothing is kept.
+    assert!(t.calc.changes.is_none());
+    t.calc.changes = Some(Vec::new());
+    t.set("A1", "5");
+    let mut got = t.calc.changes.replace(Vec::new()).unwrap();
+    got.sort_by_key(|(_, r)| (r.start.row, r.start.col));
+    // What reads A1, not A1 itself (the host wrote it) nor the formulas that read nothing of it.
+    assert_eq!(got, vec![(0, gridcraft_core::RangeRef::new(c("B1"), c("B1"))), (0, gridcraft_core::RangeRef::new(c("C1"), c("C1")))]);
+    // The same value again: the formulas give what they gave.
+    t.set("A1", "5");
+    assert_eq!(t.calc.changes.replace(Vec::new()).unwrap(), vec![]);
+    // A spill that goes with its formula, and one laid out.
+    t.set("A3", "7");
+    assert_eq!(t.calc.changes.replace(Vec::new()).unwrap(), vec![(0, gridcraft_core::RangeRef::new(c("A3"), c("B4")))]);
+    t.set("A6", "=SEQUENCE(1,3)");
+    let got = t.calc.changes.replace(Vec::new()).unwrap();
+    assert!(got.contains(&(0, gridcraft_core::RangeRef::new(c("A6"), c("C6")))), "{got:?}");
+}
