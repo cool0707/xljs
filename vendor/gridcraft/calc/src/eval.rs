@@ -137,6 +137,11 @@ pub trait Host {
     }
     /// Called when a formula's evaluation runs past the stack budget.
     fn stack_exhausted(&mut self) {}
+    /// xljs: a call to a function that is neither a worksheet function nor a name holding a
+    /// LAMBDA (a user-defined function). `None`: there is none of that name (`#NAME?`).
+    fn user_function(&mut self, _call: &crate::UserCall) -> Option<Value> {
+        None
+    }
 }
 
 pub struct Evaluator<'h> {

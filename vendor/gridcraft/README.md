@@ -57,6 +57,14 @@ Each change is marked with a comment that starts with `xljs:`.
   `DATESTRING` and `NUMBERSTRING` are new. `functions/src/text.rs` registers them, `lib.rs`
   exports `set_dbcs`.
 
+- **`calc/src/user.rs`** (new, with `pub mod user` in `lib.rs`): functions the host defines
+  (user-defined functions, as RAS's stand-in for Excel has the `@udf` functions of a program).
+  `Calc::user_functions` holds them; a call to a name that is neither a worksheet function nor a
+  name holding a LAMBDA goes to `Host::user_function` (`eval/call.rs`, `user_call`), which the
+  recalculation's host (`recalc/pass_host.rs`) passes to them. References are passed as
+  references with their values; `_xludf.` is taken off the name. Without them, such a call is
+  `#NAME?` as before.
+
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.
 

@@ -53,6 +53,9 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// xljs: the functions the host defines (user-defined functions), which formulas call by
+    /// name.
+    pub user_functions: crate::UserFunctionsSlot,
 }
 
 /// A set of cells by row, each row's columns in their own set: a window of rows and columns is
@@ -102,6 +105,7 @@ impl Default for Calc {
             circular: vec![],
             last_recalc_cells: 0,
             spill_errors: SpillErrors::default(),
+            user_functions: crate::UserFunctionsSlot::default(),
         }
     }
 }
@@ -499,7 +503,7 @@ impl Calc {
             let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);
