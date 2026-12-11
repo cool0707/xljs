@@ -2,7 +2,7 @@
 //! the print layout works out (conditional formatting, formulas without a
 //! saved result, print areas given as formulas).
 //!
-//! The engine is GridCraft's (vendor/gridcraft). The workbook itself lives in
+//! The engine is GridCraft's (the umya-spreadsheet fork's gridcraft/). The workbook itself lives in
 //! umya-spreadsheet, so its cells, names and tables are copied into the
 //! engine's model the first time something is calculated; after that only
 //! the cells scripts write are taken over, and what depends on them is

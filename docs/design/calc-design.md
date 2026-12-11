@@ -1,7 +1,7 @@
 # 数式の計算（`book.calculate()`・`cell.calc()`）
 
 Excel がない環境で、ブックの数式を計算して結果をセルに入れる仕組みのメモ。
-実装は `src/api/xlsx_calc.rs`、計算エンジンは `vendor/gridcraft/`（GridCraft から取り込んだもの）。
+実装は `src/api/xlsx_calc.rs`、計算エンジンは umya-spreadsheet のフォークの `gridcraft/`（GridCraft から取り込んだもの。RAS と共用）。
 
 ## 1. 何ができるか
 
@@ -21,13 +21,13 @@ Excel がない環境で、ブックの数式を計算して結果をセルに�
 - [storytold/gridcraft](https://github.com/storytold/gridcraft)（MIT OR Apache-2.0）: 表計算アプリ。数式の構文解析、関数 約 490 個＋特殊な 33 個（`IF`・`LET`・`LAMBDA`・`OFFSET`・`INDIRECT`・`SUBTOTAL`・`TEXT` など）、依存グラフによる再計算、スピル、循環参照の検出がクレートに分かれている。
 - [clark-labs-inc/libreoffice-rs](https://github.com/clark-labs-inc/libreoffice-rs)（MIT）: 数式の評価は `lo_calc` の約 1,000 行で、関数は `SUM`・`AVERAGE`・`MIN`・`MAX`・`COUNT`・`IF`・`AND`・`OR`・`NOT`・`CONCAT`・`LEN`・`ABS`・`ROUND` の 13 個。xljs がそれまで持っていた簡易計算（約 45 関数）より少ない。
 
-gridcraft を使う。依存（git）ではなく `vendor/gridcraft/` に写した。理由:
+gridcraft を使う。元のリポジトリへの依存ではなく、写したものを持つ（初めは xljs の `vendor/gridcraft/`。2026-12-11 に RAS と共用するため umya-spreadsheet のフォークの `gridcraft/` に移し、xljs・RAS はフォークの `excel-compat` から git で取る）。理由:
 
 - 日本語の Excel に合わせるために中を変える必要がある（8 章）。
 - 元のリポジトリが消えても・履歴が書き換わってもビルドできる。
 - 計算に要らない部分（数式の組版＝RaTeX、xlsx の読み書き、画面）を持ち込まない。追加の外部クレートはない（`thiserror`・`log`・`sha2`・`chrono`・`serde`・`regex` は xljs がすでに使っている版）。
 
-取り込んだもの・変えたところ・更新の手順は `vendor/gridcraft/README.md`。
+取り込んだもの・変えたところ・更新の手順はフォークの `gridcraft/README.md`。
 
 ## 3. 計算用の写し
 
@@ -132,7 +132,7 @@ Excel が開いたときに計算してスピルさせる（数式を書いた�
 ### 同じ範囲を何度も読む数式
 
 関数は範囲を値の配列として受け取る。以前は数式ごとにその配列を作っていたので、6 万行の表を引く VLOOKUP が 300 個あると、表を 300 回写して、キーを 300 × 6 万回比べていた。
-1 回の計算の間はセルの値が変わらない（定数はそのまま、数式はその計算で出た結果を持ち続ける）ので、同じ範囲を 2 回目に読むときから配列を取っておき（`vendor/gridcraft/calc/src/recalc/blocks.rs`）、関数は取ってある配列に索引を付けて使う（`vendor/gridcraft/functions/src/block.rs`）。
+1 回の計算の間はセルの値が変わらない（定数はそのまま、数式はその計算で出た結果を持ち続ける）ので、同じ範囲を 2 回目に読むときから配列を取っておき（フォークの `gridcraft/calc/src/recalc/blocks.rs`）、関数は取ってある配列に索引を付けて使う（フォークの `gridcraft/functions/src/block.rs`）。
 
 - 完全一致の検索（VLOOKUP・HLOOKUP・MATCH・XLOOKUP・XMATCH。ワイルドカードを除く）は、キーの列のハッシュの索引を引く。
 - 条件で数える・合計する関数（COUNTIF・COUNTIFS・SUMIF・SUMIFS・AVERAGEIF・AVERAGEIFS・MAXIFS・MINIFS）は、範囲の中の違う文字列ごとに 1 回だけ条件を調べ、セルごとには表を引くだけにする。
@@ -147,7 +147,7 @@ Excel が開いたときに計算してスピルさせる（数式を書いた�
 
 ### 同じ形の数式が共有する木
 
-下へコピーした列の数式は、相対参照の行が違うだけで形（R1C1 で書いたときの文字列）は同じ。エンジンは、形が同じ数式に 1 本の木を共有させられる（`vendor/gridcraft/formula/src/shape.rs`、`model/src/shapes.rs` の `Shapes::share`）。
+下へコピーした列の数式は、相対参照の行が違うだけで形（R1C1 で書いたときの文字列）は同じ。エンジンは、形が同じ数式に 1 本の木を共有させられる（フォークの `gridcraft/formula/src/shape.rs`、`model/src/shapes.rs` の `Shapes::share`）。
 共有した数式は、木と「その木が書かれたセルから自分のセルまでのずれ」（`Formula::shift`）を持ち、評価と依存関係の収集は、参照を解決するところでずれを足す（木は写さない）。数式のものではない木（名前の定義、INDIRECT が解析した文字列）はずらさない。
 `Formula::expr()` などは、これまでどおりその数式自身の木（共有しているときはずらした写し）を返すので、数式を文字列に戻す・保存する・行の挿入で書き換える処理は変わらない。
 共有するかどうかは、モデルを作る側が決める（`Shapes::share` を呼ばなければ何も変わらない）。xljs の写し（`xlsx_calc.rs`）は呼んでいない。RAS が、ブックを開いたときと数式を入力・貼り付けしたときに呼ぶ。

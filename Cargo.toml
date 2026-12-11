@@ -48,14 +48,17 @@ ttf-parser = "0.25"
 subsetter = { version = "0.2", default-features = false }
 # Markdown to HTML: the manuals of test cases (src/testing/manual.rs), for their preview and PDF.
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
-# The formula engine (vendor/gridcraft/README.md): parser, function library,
-# dependency graph and recalculation, from GridCraft with xljs's changes.
-gridcraft-core = { path = "vendor/gridcraft/core" }
-gridcraft-formula = { path = "vendor/gridcraft/formula" }
-gridcraft-functions = { path = "vendor/gridcraft/functions" }
-gridcraft-model = { path = "vendor/gridcraft/model" }
-gridcraft-calc = { path = "vendor/gridcraft/calc" }
-gridcraft-xlsx-formulas = { path = "vendor/gridcraft/xlsx-formulas" }
+# The formula engine that xljs and RAS share: parser, function library, dependency graph and
+# recalculation, from GridCraft with the changes for Japanese Excel. It is in the
+# umya-spreadsheet fork (gridcraft/, its README.md), on the same branch as umya-spreadsheet
+# (excel-compat); CI builds against the fork's branch of the same name instead, when there is
+# one (tools/umya-branch.sh).
+gridcraft-core = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+gridcraft-formula = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+gridcraft-functions = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+gridcraft-model = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+gridcraft-calc = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+gridcraft-xlsx-formulas = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -98,11 +101,6 @@ webview2-com = "0.39"
 [build-dependencies]
 embed-resource = "3"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-
-# The vendored crates are members so that their own tests run from here
-# (cargo test -p gridcraft-calc); `cargo test --lib` still tests xljs only.
-[workspace]
-members = ["vendor/gridcraft/*"]
 
 # The formula engine recurses deeply (a formula nests up to 256 levels) and
 # measures its stack use: like GridCraft's own builds, it is optimized in

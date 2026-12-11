@@ -3,3 +3,6 @@
 !testdata/**/*.exe
 /target/
 /_site/
+
+# The umya-spreadsheet fork's branch that tools/umya-branch.sh checks out (CI).
+/.cargo/umya-spreadsheet/

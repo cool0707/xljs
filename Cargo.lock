@@ -648,7 +648,6 @@ dependencies = [
  "chrono",
  "js-sys",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
@@ -695,7 +694,6 @@ dependencies = [
  "gridcraft-calc",
  "gridcraft-core",
  "gridcraft-formula",
- "gridcraft-functions",
  "gridcraft-model",
 ]
 
@@ -2211,7 +2209,6 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "umya-spreadsheet"
 version = "3.1.1"
-source = "git+https://github.com/cool0707/umya-spreadsheet?branch=excel-compat#29a2a560aca028c09b595c32edc8c579680bb556"
 dependencies = [
  "aes",
  "base64 0.22.1",
