@@ -77,7 +77,8 @@ impl<'h> Evaluator<'h> {
         };
         match gridcraft_formula::parse(&text) {
             Ok(Expr::Ref(_)) if !a1_ok => err(CellError::Ref),
-            Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Struct(_))) => match self.eval(&e) {
+            // xljs: the text's tree is not the formula's.
+            Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Struct(_))) => match self.eval_unshifted(&e) {
                 r @ Ev::R(_) => r,
                 _ => err(CellError::Ref),
             },
@@ -231,7 +232,9 @@ impl<'h> Evaluator<'h> {
             let horizontal = l.range.height() == 1 && l.range.width() > 1;
             let same_len = if vertical { r.range.height() == l.range.height() } else { r.range.width() == l.range.width() };
             if !matches!(key, Value::Array(_)) && (vertical || horizontal) && same_len {
-                let mut xargs = vec![Arg::val(key), Arg::reference(self.area_value(&l))];
+                // xljs: with the block the host keeps for the lookup range.
+                let (looked, block) = self.area_read(&l);
+                let mut xargs = vec![Arg::val(key), Arg { value: looked, from_ref: true, blank_value: false, block, window: None }];
                 // An empty match_mode before a given search_mode is the default (0), not the end.
                 let given = |i: usize| args.get(i).is_some_and(|e| !matches!(e, Expr::Missing));
                 let last = if given(5) {
@@ -247,7 +250,7 @@ impl<'h> Evaluator<'h> {
                         Some(e) => {
                             let value = self.value(e);
                             let blank_value = value == Value::Empty;
-                            xargs.push(Arg { value, from_ref: false, blank_value });
+                            xargs.push(Arg { value, from_ref: false, blank_value, block: None, window: None });
                         }
                     }
                 }

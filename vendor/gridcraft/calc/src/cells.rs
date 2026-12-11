@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, Shift};
 use gridcraft_model::{Cell, Formula, Workbook};
 
 /// The formula of a cell, as much as the engine reads of it. A host implements it for whatever
@@ -24,6 +24,12 @@ use gridcraft_model::{Cell, Formula, Workbook};
 pub trait FormulaData {
     /// The parsed formula. `None`: its text does not parse (the cell shows `#NAME?`).
     fn expr(&self) -> Option<Arc<Expr>>;
+    /// The tree as the host holds it, with the shift that makes it this formula's (a host may
+    /// keep one tree for the formulas of one shape: `gridcraft_formula::shape`). The engine
+    /// evaluates it and collects its precedents without a tree of the formula's own.
+    fn shared(&self) -> Option<(Arc<Expr>, Shift)> {
+        self.expr().map(|e| (e, Shift::NONE))
+    }
     /// The formula as the engine prints it, without the leading `=` (FORMULATEXT, and SUBTOTAL
     /// looking for nested SUBTOTALs).
     fn text(&self) -> Cow<'_, str>;
@@ -35,6 +41,9 @@ pub trait FormulaData {
 impl FormulaData for Formula {
     fn expr(&self) -> Option<Arc<Expr>> {
         self.expr_arc()
+    }
+    fn shared(&self) -> Option<(Arc<Expr>, Shift)> {
+        Formula::shared(self)
     }
     fn text(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.text)

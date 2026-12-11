@@ -22,7 +22,13 @@ pub use precision::DisplayedPrecision;
 pub use recalc::{Calc, Key, evaluate, now_serial};
 pub use user::{UserArg, UserCall, UserFunctions, UserFunctionsSlot};
 
+// xljs: formulas that read the same block many times.
+#[cfg(test)]
+mod block_tests;
 #[cfg(test)]
 mod cells_tests;
+// xljs: formulas of one shape that share a tree.
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tests;

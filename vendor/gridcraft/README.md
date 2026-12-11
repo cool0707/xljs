@@ -129,6 +129,68 @@ Each change is marked with a comment that starts with `xljs:`.
   its story has names, a filtered table, merged cells, hidden rows, formats, a protected sheet
   and precision as displayed, and must show what the `Workbook` shows.
 
+- **Formulas of one shape share a tree** (item 79 of RAS's roadmap). A column filled down holds
+  one formula per row, each with a tree of its own that differs from the next only in the rows of
+  its relative references. `formula/src/shape.rs` (new, with `pub mod shape` and
+  `pub use shape::Shift` in `lib.rs`): `Shift` (rows and columns), `shape::same` and `shape::hash`
+  (two trees at two cells read the same in R1C1), `shape::range` and `shape::moved` (a reference,
+  a tree, moved by a shift). `model/src/shapes.rs` (new, with `pub mod shapes` and
+  `pub use shapes::Shapes` in `lib.rs`): `Shapes::share(&mut formula, at)` gives a formula the
+  tree of an earlier formula of its shape, with the shift from that formula's cell to this one
+  (`Formula::shift` in `model/src/cell.rs`, not saved). `Formula::expr`, `expr_arc` and
+  `with_expr` still answer the formula's own tree (a moved copy when it is shared), so what reads
+  them is untouched; `Formula::shared` answers the tree as held and the shift, and the engine
+  reads that (`FormulaData::shared` in `calc/src/cells.rs`): `Evaluator::shift` moves each
+  reference of the tree as it is resolved (`reference_areas` in `eval.rs`), `precedents_shifted`
+  in `eval/special.rs` does the same for the graph, and the pass hands each formula its shift
+  (`PassHost::with_shifts`). Trees that are not the formula's are read as written: a defined
+  name, the text INDIRECT parses, a computed criterion (`Evaluator::eval_unshifted`); a LAMBDA
+  keeps the shift of the formula that wrote it (`Lambda::shift`). A host that never calls
+  `Shapes::share` sees no difference. `calc/src/shape_tests.rs` (new) calculates each workbook
+  with and without sharing, edits it, and compares every cell.
+- **Blocks kept for one calculation** (item 79 of RAS's roadmap). A function is given a range
+  as an array of its values, which the engine built for every formula: 300 VLOOKUPs into a table
+  of 60,000 rows copied the table 300 times, copied its key column and compared the keys one by
+  one; SUMIFS and MATCH copied their columns for every formula.
+  `calc/src/recalc/blocks.rs` (new, with `mod blocks` in `recalc.rs`): a pass keeps the array of a
+  range from its second read on (`Host::block` in `eval.rs`, which `Evaluator::area_read` asks
+  before `range_values`; `PassHost::block` in `recalc/pass_host.rs`). The values of the cells
+  can't change during a pass, so nothing is invalidated but for the cases the file lists (nothing
+  is kept during iterative calculation, of a range with spilled values, or of a read that met a
+  circular reference or was abandoned; an array that spills later drops the blocks it reaches).
+  Ranges under 32 cells and ranges read once are read as before, so a formula per row that reads
+  its own cells keeps nothing; the kept blocks hold 4 million cells at most.
+  `functions/src/block.rs` (new, with `mod block` and `pub use block::Block` in `lib.rs`): the
+  kept array with what the functions make of it at first use. `Arg::block` (new field; `Arg::kept`)
+  carries it beside the value, which `eval/call.rs` (`builtin`) and `eval/reference_fns.rs`
+  (`xlookup`) fill in. `functions/src/lookup.rs`: the searches read their entries in place (`Hay`,
+  a column or a row of the array; the key column of a table and the vector of MATCH were copied at
+  every call), and an exact search (VLOOKUP, HLOOKUP, MATCH, XLOOKUP, XMATCH; not with wildcards)
+  asks the block's index of the line (`Exact`: first and last position of each number, text
+  without regard to case, and logical), then compares the entry it names as the scan does.
+  `functions/src/math/criteria.rs` (`keep_matching`): COUNTIF, COUNTIFS, SUMIF, SUMIFS, AVERAGEIF,
+  AVERAGEIFS, MAXIFS and MINIFS test a kept range in its typed form (`Typed`: a copyable slot for
+  each value, text as its number among the block's distinct texts, so `Criterion::matches` runs
+  once for each distinct text, not for each cell). No result changes: `calc/src/block_tests.rs`
+  (new) calculates each case with the blocks and with nothing kept and compares every cell; its
+  ignored test `timings` measures (60,000 rows, release build, before → after: 300 VLOOKUPs 3,667
+  → 62 ms, 300 INDEX/MATCH 2,094 → 41 ms, 300 XLOOKUPs 2,114 → 37 ms, 100 SUMIFS of two criteria
+  2,401 → 79 ms, 300 VLOOKUPs into a table with three columns of formulas 9,227 → 220 ms).
+  A range that moves or grows with the row of its formula (`VLOOKUP(A2,D2:F5000,3,0)` filled down
+  without `$`, `COUNTIF($B$2:B2,B2)`) is another range in every formula, so none is read twice:
+  2,000 such VLOOKUPs into 60,000 rows took 20 s and 60,000 growing COUNTIFs 333 s. For the
+  arguments `gridcraft_functions::reads_window` names (the table of VLOOKUP, HLOOKUP, MATCH and
+  XMATCH; the ranges of COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS and MINIFS) the pass keeps the
+  columns of such ranges from the top of the sheet to its last used row as one block, a cover,
+  from the second range read in them (`Host::window`, `Evaluator::area_window`,
+  `PassHost::window`, the covers in `recalc/blocks.rs`), and the argument is a `Window` of it
+  (`Arg::window`: rows of the block; `value` is empty and no array is built). Those functions
+  read their ranges through `Table` (`functions/src/block.rs`), which is an array or a window;
+  the index of a column lists every position of a key, so the first one inside a window is
+  found by bisection. A cover is made only of columns that hold constants alone and no spilled
+  value (it reads rows the formula did not name, and must calculate nothing for them); other
+  columns are read as before.
+
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.
 
@@ -151,6 +213,8 @@ overflow the stack.
    `xlsx-formulas/src/`.
 2. Put the changes above back (search the old tree for `xljs:`; `core/src/kanji.rs`,
    `model/src/math.rs`, `functions/src/text/japanese.rs`, `calc/src/cells.rs`,
-   `calc/src/outline.rs`, `calc/src/cells_tests.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
+   `calc/src/outline.rs`, `calc/src/cells_tests.rs`, `calc/src/recalc/blocks.rs`, `calc/src/block_tests.rs`, `calc/src/shape_tests.rs`,
+   `formula/src/shape.rs`, `model/src/shapes.rs`,
+   `functions/src/block.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
 3. Compare the dependencies in GridCraft's manifests with the ones here.
 4. Run the tests above and `cargo test --lib xlsx_calc`, and note the new commit at the top.

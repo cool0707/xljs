@@ -17,7 +17,7 @@ use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
 use crate::cells::Cells;
-use crate::eval::{Evaluator, Host, precedents, stack_position};
+use crate::eval::{Evaluator, Host, precedents_shifted, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
@@ -30,6 +30,8 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
     batch > INDEX_SPILLS_FROM && areas.len() > 0 && indexing_pays(areas, on_sheet)
 }
 
+// xljs: the arrays of the ranges a pass reads more than once.
+pub(crate) mod blocks;
 mod graph;
 mod pass_host;
 
@@ -215,7 +217,8 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some(f) = cell.formula
-                    && let Some((areas, dynamic)) = f.expr().map(|e| precedents(book, si, &e))
+                    // xljs: the tree as it is held (formulas of one shape may share it).
+                    && let Some((areas, dynamic)) = f.shared().map(|(e, shift)| precedents_shifted(book, si, &e, shift))
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if *cell.value == Value::Error(CellError::Circ) {
@@ -317,7 +320,7 @@ impl Calc {
         for &k in changed {
             // xljs: what the cell holds now, in one visit.
             let (spill_error, expr, formula, python) = crate::cells::with_cell(wb, k.0, k.1, |cell| {
-                (*cell.value == Value::Error(CellError::Spill), cell.formula.and_then(|f| f.expr()), cell.formula.is_some(), cell.python)
+                (*cell.value == Value::Error(CellError::Spill), cell.formula.and_then(|f| f.shared()), cell.formula.is_some(), cell.python)
             })
             .unwrap_or_default();
             if spill_error {
@@ -325,7 +328,7 @@ impl Calc {
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent = expr.map(|e| precedents(&*wb, k.0, &e));
+            let precedent = expr.map(|(e, shift)| precedents_shifted(&*wb, k.0, &e, shift));
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = python && wb.python_result(k.0, k.1).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
@@ -512,12 +515,17 @@ impl Calc {
             // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
             dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
             let mut exprs: HashMap<Key, std::sync::Arc<Expr>> = HashMap::with_capacity_and_hasher(dirty.len(), Default::default());
+            let mut shifts: HashMap<Key, gridcraft_formula::Shift> = HashMap::default();
             // xljs: the formulas and the Python results through `Cells`.
             let mut python: HashMap<Key, Value> = HashMap::default();
             for k in &dirty {
-                let (expr, py) = crate::cells::with_cell(&*wb, k.0, k.1, |cell| (cell.formula.and_then(|f| f.expr()), cell.python)).unwrap_or_default();
-                if let Some(e) = expr {
+                let (expr, py) = crate::cells::with_cell(&*wb, k.0, k.1, |cell| (cell.formula.and_then(|f| f.shared()), cell.python)).unwrap_or_default();
+                if let Some((e, shift)) = expr {
                     exprs.insert(*k, e);
+                    // xljs: a tree shared by formulas of one shape, with this formula's shift.
+                    if !shift.is_none() {
+                        shifts.insert(*k, shift);
+                    }
                 }
                 if py && let Some(v) = wb.python_result(k.0, k.1) {
                     python.insert(*k, v);
@@ -527,7 +535,7 @@ impl Calc {
             let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(&*wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
+                let mut host = PassHost::new(&*wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone()).with_shifts(shifts);
                 let calc = wb.calc_settings();
                 host.iterate = calc.iterative;
                 for k in &dirty {

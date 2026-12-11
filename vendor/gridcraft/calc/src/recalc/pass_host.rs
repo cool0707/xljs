@@ -1,3 +1,4 @@
+use super::blocks::{Blocks, Covered, Known, MAX_COVER_CELLS, MIN_CELLS};
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::Outline;
@@ -91,6 +92,14 @@ pub(super) struct PassHost<'a, B: Cells = Workbook> {
     python: HashMap<Key, Value>,
     /// xljs: the functions the host defines (`Calc::user_functions`).
     user: crate::UserFunctionsSlot,
+    /// xljs: the shifts of the formulas whose tree in `exprs` is one shared by formulas of its
+    /// shape (`gridcraft_formula::shape`); the others have none.
+    shifts: HashMap<Key, gridcraft_formula::Shift>,
+    /// xljs: the arrays of the ranges read more than once in the pass (`blocks.rs`).
+    pub(super) blocks: Blocks,
+    /// xljs: reads of a formula in progress so far (circular references), which a block's read
+    /// must not have met to be kept.
+    circular_reads: u64,
 }
 
 impl<'a, B: Cells> PassHost<'a, B> {
@@ -130,12 +139,21 @@ impl<'a, B: Cells> PassHost<'a, B> {
             sums: HashMap::default(),
             python: HashMap::default(),
             user: crate::UserFunctionsSlot::default(),
+            shifts: HashMap::default(),
+            blocks: Blocks::default(),
+            circular_reads: 0,
         }
     }
 
     /// xljs: the functions the host defines.
     pub(super) fn with_user(mut self, user: crate::UserFunctionsSlot) -> Self {
         self.user = user;
+        self
+    }
+
+    /// xljs: the shifts of the formulas that share their tree.
+    pub(super) fn with_shifts(mut self, shifts: HashMap<Key, gridcraft_formula::Shift>) -> Self {
+        self.shifts = shifts;
         self
     }
 
@@ -155,6 +173,18 @@ const MAX_UNORDERED_HITS: usize = 16;
 /// Whether an array at `anchor` covers `c`.
 fn spill_covers(anchor: CellRef, arr: &Array, c: CellRef) -> bool {
     c.row >= anchor.row && c.col >= anchor.col && ((c.row - anchor.row) as usize) < arr.rows && ((c.col - anchor.col) as usize) < arr.cols
+}
+
+/// xljs: rows a cover is made past the end of a range that ends below the used rows.
+const COVER_SLACK: u32 = 65_536;
+
+/// xljs: the area an array at `anchor` covers.
+fn spill_area(anchor: CellRef, arr: &Array) -> RangeRef {
+    let end = CellRef::new(
+        anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
+        anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
+    );
+    RangeRef::new(anchor, end)
 }
 
 /// Whether two of the spill areas anchored at `hits` share a cell inside `range`.
@@ -336,6 +366,8 @@ impl<B: Cells> PassHost<'_, B> {
         }
         if self.in_progress.contains(&k) || self.waiting.contains(&k) {
             self.cycle = true;
+            // xljs: counted for the kept blocks.
+            self.circular_reads += 1;
             if self.iterate {
                 return self.circular_read(k);
             }
@@ -361,7 +393,9 @@ impl<B: Cells> PassHost<'_, B> {
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
-            let mut ev = Evaluator::new(self, k.0, k.1);
+            // xljs: under the formula's shift.
+            let shift = self.shifts.get(&k).copied().unwrap_or_default();
+            let mut ev = Evaluator::new(self, k.0, k.1).shifted(shift);
             ev.value(&expr)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
@@ -441,6 +475,8 @@ impl<B: Cells> PassHost<'_, B> {
                 // returns a scalar never reaches this arm, so it does not become an anchor.
                 self.spill_index.insert(k, a.rows, a.cols);
                 self.spills.insert(k, a.clone());
+                // xljs: the kept blocks the array reaches are read again.
+                self.blocks.spilled(k.0, spill_area(k.1, &a));
                 a.data.first().cloned().unwrap_or_default()
             }
             Value::Empty => Value::Number(0.0),
@@ -476,6 +512,8 @@ impl<B: Cells> PassHost<'_, B> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    // xljs: the kept blocks the array reaches are read again.
+                self.blocks.spilled(k.0, spill_area(k.1, &a));
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -722,6 +760,85 @@ impl<B: Cells> Host for PassHost<'_, B> {
             }
         }
         out
+    }
+    // xljs: the array of a range read before in this pass (`blocks.rs`).
+    fn block(&mut self, sheet: usize, range: RangeRef) -> Option<std::sync::Arc<gridcraft_functions::Block>> {
+        if self.iterate || range.count() < MIN_CELLS || sheet >= self.book.sheet_count() {
+            return None;
+        }
+        match self.blocks.known(sheet, range) {
+            Known::Kept(b) => return Some(b),
+            Known::First => return None,
+            Known::Again => {}
+        }
+        let mut spilled = false;
+        self.stored_spill_in(sheet, range, &mut |_, _| {
+            spilled = true;
+            false
+        });
+        if spilled {
+            return None;
+        }
+        let circular = self.circular_reads;
+        let data = self.range_values(sheet, range);
+        let array = Array::new(range.height() as usize, range.width() as usize, data)?;
+        let block = std::sync::Arc::new(gridcraft_functions::Block::new(std::sync::Arc::new(array)));
+        let mut arrays = Vec::new();
+        self.spill_index.meeting(sheet, range, &mut arrays);
+        if arrays.is_empty() && self.suspend.is_none() && self.circular_reads == circular {
+            self.blocks.keep(sheet, range, &block);
+        }
+        Some(block)
+    }
+    // xljs: the range as rows of the cover of its columns (`blocks.rs`).
+    fn window(&mut self, sheet: usize, range: RangeRef) -> Option<gridcraft_functions::Window> {
+        if self.iterate || range.count() < MIN_CELLS || sheet >= self.book.sheet_count() {
+            return None;
+        }
+        match self.blocks.cover(sheet, range) {
+            Covered::Window(w) => return Some(w),
+            Covered::No => return None,
+            Covered::Build => {}
+        }
+        // From the top of the sheet to its last used row; a range that ends below it, to some
+        // way past its end (the ranges after it end lower still).
+        let used = self.book.used_range(sheet).map_or(0, |u| u.end.row);
+        let end = if range.end.row <= used { used } else { range.end.row.saturating_add(range.height().max(COVER_SLACK)).min(gridcraft_core::MAX_ROWS - 1) };
+        let cover = RangeRef::new(CellRef::new(0, range.start.col), CellRef::new(end, range.end.col));
+        let (h, w) = (cover.height() as usize, cover.width() as usize);
+        if cover.count() > MAX_COVER_CELLS || !self.blocks.cover_fits(sheet, range, cover.count()) {
+            self.blocks.no_cover(sheet, range);
+            return None;
+        }
+        // Constants alone: nothing is calculated for the rows the formula did not name.
+        let mut out = vec![Value::Empty; h * w];
+        let mut plain = true;
+        self.book.walk(sheet, cover, &mut |c, cell| {
+            if cell.formula.is_some() || cell.python {
+                plain = false;
+                return false;
+            }
+            if let Some(slot) = out.get_mut(c.row as usize * w + (c.col - cover.start.col) as usize) {
+                *slot = cell.value.clone();
+            }
+            true
+        });
+        if plain {
+            self.stored_spill_in(sheet, cover, &mut |_, _| {
+                plain = false;
+                false
+            });
+        }
+        let mut arrays = Vec::new();
+        self.spill_index.meeting(sheet, cover, &mut arrays);
+        let array = if plain && arrays.is_empty() { Array::new(h, w, out) } else { None };
+        let Some(array) = array else {
+            self.blocks.no_cover(sheet, range);
+            return None;
+        };
+        let block = std::sync::Arc::new(gridcraft_functions::Block::new(std::sync::Arc::new(array)));
+        self.blocks.keep_cover(sheet, range, &block);
+        gridcraft_functions::Window::of(block, range.start.row as usize, range.height() as usize)
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         if sheet >= self.book.sheet_count() {
