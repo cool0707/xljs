@@ -754,7 +754,7 @@ struct Reader<'a> {
 }
 
 impl Host for Reader<'_> {
-    fn workbook(&self) -> &gm::Workbook {
+    fn book(&self) -> &dyn gridcraft_calc::Cells {
         self.wb
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
@@ -1181,7 +1181,7 @@ struct PictureHost<'p, 'a> {
 }
 
 impl Host for PictureHost<'_, '_> {
-    fn workbook(&self) -> &gm::Workbook {
+    fn book(&self) -> &dyn gridcraft_calc::Cells {
         &self.p.e.wb
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {

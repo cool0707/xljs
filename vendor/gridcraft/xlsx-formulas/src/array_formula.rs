@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use gridcraft_core::CellRef;
 use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel, StructItem, UnOp};
+// xljs: names, tables and sheets are asked of an `Outline` (they were read from a `&Workbook`).
+use gridcraft_calc::Outline;
 use gridcraft_model::{Formula, Workbook};
 
 use crate::FunctionInfo;
@@ -88,7 +90,7 @@ pub(crate) enum Export {
     Dynamic,
 }
 
-pub(crate) fn export(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Export {
+pub(crate) fn export(wb: &dyn Outline, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Export {
     let Some(expr) = formula.expr_arc() else { return Export::Unchanged };
     let mut explicit = false;
     expr.walk(&mut |e| explicit |= matches!(e, Expr::Unary(UnOp::At, _)));
@@ -144,12 +146,12 @@ pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>,
 }
 
 /// xljs: [`apply_legacy`] for any holder of the cells: the formulas are read and replaced through
-/// `gridcraft_calc::Cells`, names and tables are those of its outline.
+/// `gridcraft_calc::Cells`, names and tables are asked of it as an `Outline`.
 pub(crate) fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
     // Defined names do not change during the pass: each is analysed once for all the cells.
     let mut names = NameCache::default();
     for (si, positions) in cells {
-        if book.outline().sheet(si).is_none() {
+        if si >= book.sheet_count() {
             continue;
         }
         let mut changed = Vec::new();
@@ -161,7 +163,7 @@ pub(crate) fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec
                 continue;
             }
             let Some(expr) = expr else { continue };
-            if let Some(f) = legacy_expr(book.outline(), si, at, expr, functions, &mut names) {
+            if let Some(f) = legacy_expr(&*book, si, at, expr, functions, &mut names) {
                 changed.push((at, f));
             }
         }
@@ -173,7 +175,7 @@ pub(crate) fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec
 
 /// The dynamic-array reading of a legacy formula, when it differs.
 // xljs: pub(crate), for `legacy_reading` of lib.rs.
-pub(crate) fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
+pub(crate) fn legacy(wb: &dyn Outline, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
     if formula.array.is_some() {
         return None;
     }
@@ -182,7 +184,7 @@ pub(crate) fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula
 
 /// xljs: [`legacy`] of a parsed formula that is not a legacy array formula (split off, so that
 /// `apply_legacy_in` needs no `Formula` of the model).
-fn legacy_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: Arc<Expr>, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
+fn legacy_expr(wb: &dyn Outline, sheet: usize, at: CellRef, expr: Arc<Expr>, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
     let mut legacy = Legacy::new(wb, at, functions, names);
     let out = legacy.formula(expr.as_ref().clone(), sheet);
     if legacy.certain && legacy.complete {
@@ -282,7 +284,7 @@ pub(crate) struct NameCache {
 const MAX_CACHED_NAMES: usize = 65_536;
 
 struct Legacy<'a> {
-    wb: &'a Workbook,
+    wb: &'a dyn Outline,
     /// Name analyses shared with the other formulas of this pass.
     shared: &'a mut NameCache,
     /// The analysis read a structured reference without a table name, which depends on `at`.
@@ -326,7 +328,7 @@ struct Legacy<'a> {
 }
 
 impl<'a> Legacy<'a> {
-    fn new(wb: &'a Workbook, at: CellRef, functions: FunctionInfo, shared: &'a mut NameCache) -> Self {
+    fn new(wb: &'a dyn Outline, at: CellRef, functions: FunctionInfo, shared: &'a mut NameCache) -> Self {
         Legacy {
             wb,
             shared,
@@ -478,15 +480,15 @@ impl<'a> Legacy<'a> {
             Expr::Struct(r) => {
                 let table = if r.table.is_empty() {
                     self.position_dependent = true;
-                    self.wb.sheet(sheet).and_then(|s| s.table_at(self.at))
+                    self.wb.table_at(sheet, self.at)
                 } else {
-                    self.wb.table(&r.table).and_then(|(si, ti)| self.wb.sheet(si).and_then(|s| s.tables.get(ti)))
+                    self.wb.table(&r.table).map(|(_, t)| t)
                 };
                 let one_row = r.specifiers.iter().any(|s| matches!(s, StructItem::ThisRow | StructItem::Headers | StructItem::Totals));
                 let one_col = match (&r.col_start, &r.col_end) {
                     (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                     (Some(_), None) => true,
-                    _ => table.is_some_and(|t| t.columns.len() == 1),
+                    _ => table.as_ref().is_some_and(|t| t.columns.len() == 1),
                 };
                 (Expr::Struct(r), if one_row && one_col { Kind::Scalar } else { Kind::Ref })
             }

@@ -297,9 +297,9 @@ impl<'h> Evaluator<'h> {
         let mut out = String::new();
         for c in range.iter() {
             if let Value::Text(t) = self.host.cell_value(area.sheet, c) {
-                let wb = self.host.workbook();
                 // As the kind of furigana shows them (full-width katakana when the text has none).
-                match wb.phonetics.iter().find(|p| *p.text == *t) {
+                // xljs: the reading through `Host::outline`.
+                match self.host.outline().phonetic(&t) {
                     Some(p) => out.push_str(&gridcraft_functions::phonetic_form(
                         &phonetic_text(&t, &p.runs),
                         p.props.as_ref().and_then(|props| props.kind.as_deref()),
@@ -324,8 +324,8 @@ impl<'h> Evaluator<'h> {
         };
         let Some(a) = area else { return err(CellError::Ref) };
         let c = a.range.start;
-        let wb = self.host.workbook();
-        let sheet = wb.sheet(a.sheet);
+        // xljs: each kind asks the outline its own question (they read the sheet and its styles).
+        let wb = self.host.outline();
         match kind.as_str() {
             "address" => Ev::V(Value::text(format!("${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1))),
             "row" => Ev::V(Value::number(c.row as f64 + 1.0)),
@@ -339,21 +339,21 @@ impl<'h> Evaluator<'h> {
                     _ => "v",
                 }))
             }
-            "width" => Ev::V(Value::number(sheet.map_or(8.43, |s| gridcraft_model::points_to_chars(s.col_width(c.col) as f64)).round())),
+            "width" => Ev::V(Value::number(wb.column_width(a.sheet, c.col).round())),
             // Excel's `<folder>/[<file>]<sheet>`, which the classic sheet-name formula splits on
             // the `]`. Empty until the workbook has a file of its own, as in Excel (#1489).
-            "filename" => Ev::V(Value::text(match &wb.source_path {
+            "filename" => Ev::V(Value::text(match wb.source_path() {
                 Some(file) => {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    let on = sheet.map_or("", |s| s.name.as_str());
+                    let on = wb.sheet_name(a.sheet).unwrap_or_default();
                     file.parent().unwrap_or(std::path::Path::new("")).join(format!("[{name}]{on}")).to_string_lossy().into_owned()
                 }
                 None => String::new(),
             })),
-            "sheetname" => Ev::V(Value::text(sheet.map(|s| s.name.clone()).unwrap_or_default())),
-            "protect" => Ev::V(Value::number(if sheet.is_some_and(|s| wb.styles.get(s.style_id(c)).protection.locked) { 1.0 } else { 0.0 })),
+            "sheetname" => Ev::V(Value::text(wb.sheet_name(a.sheet).unwrap_or_default().into_owned())),
+            "protect" => Ev::V(Value::number(if wb.cell_locked(a.sheet, c) { 1.0 } else { 0.0 })),
             "format" => {
-                let code = sheet.map(|s| wb.styles.get(s.style_id(c)).num_fmt.as_str().to_string()).unwrap_or_default();
+                let code = wb.number_format(a.sheet, c);
                 Ev::V(Value::text(cell_format_code(&code)))
             }
             "color" | "parentheses" => Ev::V(Value::Number(0.0)),
@@ -439,10 +439,9 @@ impl<'h> Evaluator<'h> {
                 Input::Cells(sheet, range) => {
                     for c in range.iter() {
                         let (hidden, nested) = {
-                            let wb = self.host.workbook();
-                            let s = wb.sheet(sheet);
-                            let hidden =
-                                s.is_some_and(|s| if skip_hidden { s.is_row_hidden(c.row) } else { skip_filtered && s.is_row_filtered(c.row) });
+                            // xljs: the rows through `Host::outline`.
+                            let wb = self.host.outline();
+                            let hidden = if skip_hidden { wb.row_hidden(sheet, c.row) } else { skip_filtered && wb.row_filtered(sheet, c.row) };
                             // xljs: the formula through `Host::book`.
                             let nested = skip_nested
                                 && self.host.book().formula_text(sheet, c).is_some_and(|text| {
@@ -495,7 +494,7 @@ mod tests {
         cells_read: usize,
     }
     impl Host for Counting {
-        fn workbook(&self) -> &Workbook {
+        fn book(&self) -> &dyn crate::Cells {
             &self.wb
         }
         fn cell_value(&mut self, _sheet: usize, _c: CellRef) -> Value {

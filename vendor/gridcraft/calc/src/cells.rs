@@ -9,8 +9,8 @@
 //! spill areas of a `Sheet`).
 //!
 //! Everything that is not a cell (sheets and their order, names, tables, merged cells, hidden
-//! rows, styles, the date system, the calculation settings) is still read from a `Workbook`:
-//! [`Cells::outline`].
+//! rows, formats, the date system, the calculation settings) is asked of the same object through
+//! [`crate::Outline`], the supertrait of [`Cells`].
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -76,14 +76,9 @@ impl CellView<'_> {
 /// returns `false` to stop. A visitor may read again (a formula a range read meets is calculated
 /// on the spot), so reads must be re-entrant; the engine does not write while it reads.
 ///
-/// The sheet indexes are those of [`Cells::outline`]. A sheet that does not exist has no cells,
+/// The sheet indexes are those of [`crate::Outline`]. A sheet that does not exist has no cells,
 /// and writes to it do nothing.
-pub trait Cells {
-    /// Everything of the workbook that is not a cell: sheets and their order, names, tables,
-    /// merged cells, hidden and filtered rows, styles, the date system and the calculation
-    /// settings. Its own cell store is not read (it may be empty).
-    fn outline(&self) -> &Workbook;
-
+pub trait Cells: crate::Outline {
     /// Calls `f` with the cell stored at `c`; not at all when none is stored there.
     fn cell(&self, sheet: usize, c: CellRef, f: &mut dyn FnMut(CellView<'_>));
 
@@ -214,11 +209,6 @@ fn view(cell: &Cell) -> CellView<'_> {
 /// The model's own workbook holds the cells in its sheets: a cell store, a map of the spilled
 /// values and one of the spill areas.
 impl Cells for Workbook {
-    #[inline]
-    fn outline(&self) -> &Workbook {
-        self
-    }
-
     #[inline]
     fn cell(&self, sheet: usize, c: CellRef, f: &mut dyn FnMut(CellView<'_>)) {
         if let Some(cell) = self.sheet(sheet).and_then(|s| s.cells.get(c)) {

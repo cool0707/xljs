@@ -206,17 +206,16 @@ impl Calc {
 
     /// xljs: [`Calc::rebuild`] for any holder of the cells.
     pub fn rebuild_in<B: Cells>(&mut self, book: &B) {
-        let wb = book.outline();
         self.graph = Graph::default();
         let mut circ = Vec::new();
         self.spill_errors.clear();
-        for si in 0..wb.sheets.len() {
+        for si in 0..book.sheet_count() {
             book.walk_sheet(si, &mut |c, cell| {
                 if *cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some(f) = cell.formula
-                    && let Some((areas, dynamic)) = f.expr().map(|e| precedents(wb, si, &e))
+                    && let Some((areas, dynamic)) = f.expr().map(|e| precedents(book, si, &e))
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if *cell.value == Value::Error(CellError::Circ) {
@@ -231,7 +230,7 @@ impl Calc {
             });
         }
         self.graph.settle();
-        self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+        self.circular = if book.calc_settings().iterative { Vec::new() } else { self.loops_among(&circ) };
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -300,7 +299,7 @@ impl Calc {
         self.rebuild_in(wb);
         // Spills are laid out again from the formulas where they are now (a structural edit moves
         // or deletes the formulas, not the values they spilled).
-        for i in 0..wb.outline().sheets.len() {
+        for i in 0..wb.sheet_count() {
             wb.clear_spills(i);
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
@@ -326,7 +325,7 @@ impl Calc {
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent = expr.map(|e| precedents(wb.outline(), k.0, &e));
+            let precedent = expr.map(|e| precedents(&*wb, k.0, &e));
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = python && wb.python_result(k.0, k.1).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
@@ -362,7 +361,7 @@ impl Calc {
         if let Some(log) = &mut self.changes {
             log.extend(cleared.iter().copied());
         }
-        if wb.outline().calc.mode == CalcMode::Manual {
+        if wb.calc_settings().mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
             self.run(wb, own, false);
@@ -382,7 +381,7 @@ impl Calc {
         }
         let mut at = Vec::new();
         for &k in changed {
-            if wb.outline().sheet(k.0).is_some() {
+            if k.0 < wb.sheet_count() {
                 let indexed = *strategy.entry(k.0).or_insert_with(|| {
                     // xljs: the spill areas through `Cells`, listed only for a paste.
                     if changed.len() <= INDEX_SPILLS_FROM {
@@ -529,7 +528,7 @@ impl Calc {
             let tp = prof_now();
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(&*wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
-                let calc = &wb.outline().calc;
+                let calc = wb.calc_settings();
                 host.iterate = calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);
@@ -576,7 +575,7 @@ impl Calc {
         }
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
         // Iterative calculation reports none.
-        if wb.outline().calc.iterative {
+        if wb.calc_settings().iterative {
             self.circular.clear();
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
@@ -609,7 +608,7 @@ impl Calc {
         }
         for key in dirty {
             let new = spills.get(key);
-            if wb.outline().sheet(key.0).is_none() {
+            if key.0 >= wb.sheet_count() {
                 continue;
             }
             let old = wb.spill_area(key.0, key.1);
@@ -681,7 +680,9 @@ fn shows_spill_error<B: Cells>(book: &B, sheet: usize, c: CellRef) -> bool {
 // xljs: through `Cells`, as a walk of the stored cells and one of the spilled values of the range
 // instead of two lookups per cell of it.
 fn spill_is_blocked<B: Cells>(book: &B, sheet: usize, anchor: CellRef, range: RangeRef, end: CellRef) -> bool {
-    let Some(outline) = book.outline().sheet(sheet) else { return false };
+    if sheet >= book.sheet_count() {
+        return false;
+    }
     let in_the_way = || {
         let mut found = false;
         book.walk(sheet, range, &mut |c, cell| {
@@ -699,8 +700,8 @@ fn spill_is_blocked<B: Cells>(book: &B, sheet: usize, anchor: CellRef, range: Ra
     end.row >= gridcraft_core::MAX_ROWS
         || end.col >= gridcraft_core::MAX_COLS
         || in_the_way()
-        || outline.merges.iter().any(|merge| merge.intersects(&range))
-        || outline.tables.iter().any(|table| table.range.contains(anchor))
+        || book.merged_in(sheet, range)
+        || book.in_table(sheet, anchor)
 }
 
 /// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).

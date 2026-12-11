@@ -6,6 +6,8 @@
 // xljs: the cells as the engine reads and writes them.
 pub mod cells;
 pub mod eval;
+// xljs: what the engine reads of a workbook apart from its cells.
+pub mod outline;
 mod precision;
 pub mod recalc;
 mod spill_index;
@@ -14,6 +16,7 @@ mod trimrange;
 pub mod user;
 
 pub use cells::{CellView, Cells, FormulaData, with_cell};
+pub use outline::Outline;
 pub use eval::{Area, SPECIAL_FUNCTIONS, is_known_function};
 pub use precision::DisplayedPrecision;
 pub use recalc::{Calc, Key, evaluate, now_serial};

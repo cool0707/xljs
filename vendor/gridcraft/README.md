@@ -86,7 +86,7 @@ Each change is marked with a comment that starts with `xljs:`.
   call, so a host need not store `Value`s), the used range, the spilled values and spill areas,
   and the writes of a calculation (a result, a spill laid out or removed, a formula replaced by
   its legacy reading). What is not a cell (sheets, names, tables, merged cells, hidden rows,
-  styles, settings) is still read from a `Workbook`, `Cells::outline`. `Workbook` implements the
+  formats, settings) is asked through `Outline`, its supertrait (below). `Workbook` implements the
   trait at the end of the file, which is the only code of `calc` and `xlsx-formulas` (tests aside)
   that touches the three fields. The entry points keep their signatures and have a variant for
   any `Cells` beside them: `Calc::rebuild_in`, `recalc_all_in`, `cells_changed_in`,
@@ -96,14 +96,38 @@ Each change is marked with a comment that starts with `xljs:`.
   the range instead of looking up each cell), `recalc/pass_host.rs` (`PassHost` is generic over
   the cells; `spills_as_before` and the range reads walk them; `stored_spill_in` moved into the
   `Workbook` implementation), `eval.rs` (`Host::book`, the cells the evaluator reads apart from
-  values, which defaults to the workbook; the default `spill_range` and `used_range` and the
-  formula of a computed criterion go through it), `eval/call.rs` (ISFORMULA, FORMULATEXT),
+  values; the default `spill_range` and `used_range` and the formula of a computed criterion go
+  through it), `eval/call.rs` (ISFORMULA, FORMULATEXT),
   `eval/reference_fns.rs` (SUBTOTAL's nested SUBTOTALs) and `xlsx-formulas/src/array_formula.rs`
   (`apply_legacy`; `legacy_expr` split off `legacy`). `calc/src/cells_tests.rs` (new) runs the
   same calculations on a `Workbook` and on a second implementation with the cells in hash maps.
-  Not behind the trait yet: a cell's style, which `Sheet::style_id` reads from the cell store
-  (precision as displayed, `CELL("format")` and `CELL("protect")`, FORMULATEXT of a hidden
-  formula).
+- **`calc/src/outline.rs`** (new, with `pub mod outline` in `lib.rs`): the `Outline` trait, through
+  which the engine reads what is not a cell, so that a host needs no `gridcraft_model::Workbook`
+  at all (RAS answers from its umya-spreadsheet workbook). It is object safe and has one method
+  for each question the engine asks, none of which gives out a `Workbook`, a `Sheet` or the
+  styles: the sheets (`sheet_count`, `sheet_index`, `sheet_name`), `date_system`, `calc_settings`,
+  a defined name as a sheet sees it (`name`), a table by name or by a cell in it (`table`,
+  `table_at`, `in_table`), `merged_in`, `row_hidden` and `row_filtered` (SUBTOTAL and AGGREGATE,
+  once for each row), `column_width`, `sheet_protected`, the format of a cell (`number_format`,
+  `cell_locked`, `formula_hidden`: precision as displayed, `CELL("format")` and
+  `CELL("protect")`, FORMULATEXT of a hidden formula), `source_path` and `phonetic`. The model's
+  value types (`Table`, `DefinedName`, `CalcSettings`, `PhoneticString`) are still what some
+  answers come in, as plain data (`Cow`: borrowed from a `Workbook`, built for the call by another
+  host). `Workbook` implements it at the end of the file with the answers the engine read from it
+  before. `Cells: Outline`, and `Cells::outline() -> &Workbook` is gone; a sheet that does not
+  exist is one whose number is not below `sheet_count()`. `eval::Host::workbook() -> &Workbook`
+  is gone too: a host gives `Host::book() -> &dyn Cells` (it was optional), and
+  `Host::outline() -> &dyn Outline` is that unless the host overrides it. What took a `&Workbook`
+  only to read these takes a `&dyn Outline` (a `&Workbook` still passes): `eval::precedents`,
+  `DisplayedPrecision::round` and `round_value` (which now remembers the parsed formats by their
+  code, not by the style's number), and `save_as` and `legacy_reading` of `xlsx-formulas`
+  (`array_formula.rs`: `export`, `legacy`, `legacy_expr`, `Legacy::wb`). Changed for it besides:
+  `eval.rs` (names, tables, structured references, sheet names), `eval/call.rs` (FORMULATEXT,
+  SHEET, SHEETS), `eval/reference_fns.rs` (CELL, PHONETIC, SUBTOTAL's hidden rows), `recalc.rs`
+  and `recalc/pass_host.rs` (`PassHost` has no `wb` field; what blocks a spill is asked with
+  `merged_in` and `in_table`). The second implementation of `cells_tests.rs` holds no `Workbook`:
+  its story has names, a filtered table, merged cells, hidden rows, formats, a protected sheet
+  and precision as displayed, and must show what the `Workbook` shows.
 
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.
@@ -127,6 +151,6 @@ overflow the stack.
    `xlsx-formulas/src/`.
 2. Put the changes above back (search the old tree for `xljs:`; `core/src/kanji.rs`,
    `model/src/math.rs`, `functions/src/text/japanese.rs`, `calc/src/cells.rs`,
-   `calc/src/cells_tests.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
+   `calc/src/outline.rs`, `calc/src/cells_tests.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
 3. Compare the dependencies in GridCraft's manifests with the ones here.
 4. Run the tests above and `cargo test --lib xlsx_calc`, and note the new commit at the top.

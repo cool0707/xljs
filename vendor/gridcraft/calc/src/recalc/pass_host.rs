@@ -1,5 +1,6 @@
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
+use crate::Outline;
 use crate::cells::Cells;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
@@ -18,10 +19,10 @@ const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
-// xljs: the cells are read through `Cells` (`book`); `wb` is what is not a cell (its outline).
+// xljs: the cells are read through `Cells` (`book`), and what is not a cell through its
+// `Outline` (the field `wb: &Workbook` is gone).
 pub(super) struct PassHost<'a, B: Cells = Workbook> {
     book: &'a B,
-    wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
     pub(super) results: HashMap<Key, Value>,
     pending: HashSet<Key>,
@@ -94,10 +95,8 @@ pub(super) struct PassHost<'a, B: Cells = Workbook> {
 
 impl<'a, B: Cells> PassHost<'a, B> {
     pub(super) fn new(book: &'a B, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, rng: &'a mut u64, now: f64) -> Self {
-        let wb = book.outline();
         PassHost {
             book,
-            wb,
             exprs,
             results: HashMap::with_capacity_and_hasher(exprs.len(), Default::default()),
             pending: exprs.keys().copied().collect(),
@@ -125,7 +124,7 @@ impl<'a, B: Cells> PassHost<'a, B> {
             members: HashSet::default(),
             tainted: HashSet::default(),
             taint: false,
-            precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
+            precision: book.calc_settings().precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
             out_of_stack: false,
             sums: HashMap::default(),
@@ -177,7 +176,9 @@ fn spill_hits_overlap(index: &SpillIndex, sheet: usize, hits: &[CellRef], range:
 /// overlaps merged cells, holds other cells, or another formula's spill (unless that formula is
 /// recalculated in this pass, and so may spill elsewhere now).
 fn spill_blocked<B: Cells>(host: &PassHost<'_, B>, (sheet, anchor): Key, a: &Array) -> bool {
-    let Some(sh) = host.wb.sheet(sheet) else { return false };
+    if sheet >= host.book.sheet_count() {
+        return false;
+    }
     let end =
         CellRef::new(anchor.row.saturating_add((a.rows as u32).saturating_sub(1)), anchor.col.saturating_add((a.cols as u32).saturating_sub(1)));
     let range = RangeRef::new(anchor, end);
@@ -197,8 +198,8 @@ fn spill_blocked<B: Cells>(host: &PassHost<'_, B>, (sheet, anchor): Key, a: &Arr
     };
     end.row >= gridcraft_core::MAX_ROWS
         || end.col >= gridcraft_core::MAX_COLS
-        || sh.merges.iter().any(|m| m.intersects(&range))
-        || sh.tables.iter().any(|t| t.range.contains(anchor))
+        || book.merged_in(sheet, range)
+        || book.in_table(sheet, anchor)
         || occupied(book, sheet, range, anchor)
         || {
             let mut over = false;
@@ -223,10 +224,12 @@ fn occupied<B: Cells>(book: &B, sheet: usize, range: RangeRef, anchor: CellRef) 
 /// Whether `arr`, anchored at `anchor`, would spill exactly what the sheet already holds over
 /// `range`: the same area, nothing new in the way, and the same values.
 pub(super) fn spills_as_before<B: Cells>(book: &B, sheet: usize, anchor: CellRef, range: RangeRef, arr: &Array) -> bool {
-    let Some(sh) = book.outline().sheet(sheet) else { return false };
+    if sheet >= book.sheet_count() {
+        return false;
+    }
     let end =
         CellRef::new(anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)), anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)));
-    if RangeRef::new(anchor, end) != range || sh.merges.iter().any(|m| m.intersects(&range)) || sh.tables.iter().any(|t| t.range.contains(anchor)) {
+    if RangeRef::new(anchor, end) != range || book.merged_in(sheet, range) || book.in_table(sheet, anchor) {
         return false;
     }
     // xljs: through `Cells`, as two walks instead of two lookups per cell of the range: no cell
@@ -425,7 +428,7 @@ impl<B: Cells> PassHost<'_, B> {
                             .enumerate()
                             .map(|(i, x)| {
                                 let at = CellRef::new(k.1.row.saturating_add((i / cols) as u32), k.1.col.saturating_add((i % cols) as u32));
-                                p.round_value(self.wb, k.0, at, x.clone())
+                                p.round_value(self.book, k.0, at, x.clone())
                             })
                             .collect();
                         Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
@@ -442,7 +445,7 @@ impl<B: Cells> PassHost<'_, B> {
             }
             Value::Empty => Value::Number(0.0),
             v @ Value::Number(_) => match self.precision.as_mut() {
-                Some(p) => p.round_value(self.wb, k.0, k.1, v),
+                Some(p) => p.round_value(self.book, k.0, k.1, v),
                 None => v,
             },
             v => v,
@@ -584,10 +587,10 @@ fn fit_to_range(v: Value, range: RangeRef) -> Value {
 }
 
 impl<B: Cells> Host for PassHost<'_, B> {
-    fn workbook(&self) -> &Workbook {
-        self.wb
-    }
     fn book(&self) -> &dyn Cells {
+        self.book
+    }
+    fn outline(&self) -> &dyn Outline {
         self.book
     }
     fn stack_top(&self) -> Option<usize> {
@@ -612,11 +615,13 @@ impl<B: Cells> Host for PassHost<'_, B> {
             anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
         );
         let range = RangeRef::new(anchor, end);
-        let sh = self.wb.sheet(sheet)?;
+        if sheet >= self.book.sheet_count() {
+            return None;
+        }
         let blocked = end.row >= gridcraft_core::MAX_ROWS
             || end.col >= gridcraft_core::MAX_COLS
             || occupied(self.book, sheet, range, anchor)
-            || sh.merges.iter().any(|m| m.intersects(&range));
+            || self.book.merged_in(sheet, range);
         (!blocked).then_some(range)
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
@@ -643,7 +648,7 @@ impl<B: Cells> Host for PassHost<'_, B> {
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
         let mut out = vec![Value::Empty; h * w];
-        if self.wb.sheet(sheet).is_none() {
+        if sheet >= self.book.sheet_count() {
             return out;
         }
         let book = self.book;
@@ -719,7 +724,7 @@ impl<B: Cells> Host for PassHost<'_, B> {
         out
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
-        if self.wb.sheet(sheet).is_none() {
+        if sheet >= self.book.sheet_count() {
             return false;
         }
         let book = self.book;
@@ -753,7 +758,9 @@ impl<B: Cells> Host for PassHost<'_, B> {
         if self.iterate || self.spills.keys().any(|a| a.0 == sheet) {
             return None;
         }
-        self.wb.sheet(sheet)?;
+        if sheet >= self.book.sheet_count() {
+            return None;
+        }
         let book = self.book;
         let (key, last) = ((sheet, range.start, range.end.col), range.end.row);
         let known = self.sums.entry(key).or_default();

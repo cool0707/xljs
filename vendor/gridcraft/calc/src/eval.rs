@@ -9,7 +9,6 @@ use std::sync::Arc;
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel, StructItem, StructRef, UnOp};
 use gridcraft_functions::{Arg, Ctx};
-use gridcraft_model::Workbook;
 
 mod array;
 mod call;
@@ -99,11 +98,14 @@ pub(crate) fn stack_position() -> usize {
 
 /// What the evaluator needs from its surroundings.
 pub trait Host {
-    fn workbook(&self) -> &Workbook;
-    /// xljs: the cells the evaluator reads apart from their values (the formula of a cell, a
-    /// spill area, the used range). The workbook's own unless the host keeps them elsewhere.
-    fn book(&self) -> &dyn crate::Cells {
-        self.workbook()
+    // xljs: `workbook() -> &Workbook` was here; `book` (which defaulted to it) is what a host
+    // gives now, and `outline` is read where the workbook was.
+    /// The cells the evaluator reads apart from their values (the formula of a cell, a spill
+    /// area, the used range), and with them what is not a cell ([`crate::Outline`]).
+    fn book(&self) -> &dyn crate::Cells;
+    /// What the evaluator reads of the workbook apart from its cells: that of `book`.
+    fn outline(&self) -> &dyn crate::Outline {
+        self.book()
     }
     /// The current value of a cell (evaluating it first if it is dirty).
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value;
@@ -188,7 +190,7 @@ struct FnCtx<'a, 'h> {
 
 impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
-        self.ev.host.workbook().date_system
+        self.ev.host.outline().date_system()
     }
     fn now_serial(&self) -> f64 {
         self.ev.host.now_serial()
@@ -308,7 +310,7 @@ impl<'h> Evaluator<'h> {
     }
 
     fn resolve_sheet(&self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
-        let wb = self.host.workbook();
+        let wb = self.host.outline();
         match s {
             SheetSel::Current => Ok(vec![self.sheet]),
             SheetSel::Named(n) => wb.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
@@ -374,7 +376,7 @@ impl<'h> Evaluator<'h> {
     /// Trims the bottom/right of an area to the sheet's used range (keeps the top-left so
     /// positions stay right).
     pub fn trim(&mut self, a: &Area) -> RangeRef {
-        if self.host.workbook().sheet(a.sheet).is_none() {
+        if a.sheet >= self.host.outline().sheet_count() {
             return a.range;
         }
         let used = self.host.used_range(a.sheet);
@@ -463,7 +465,7 @@ impl<'h> Evaluator<'h> {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
-        let wb = self.host.workbook();
+        let wb = self.host.outline();
         // Sheet-qualified `Sheet1!Name`. The parser stores the sheet unquoted, so it is used as
         // is (`' Sales '` keeps its spaces) and split at the last `!` (`'a!b'!Name`).
         let (scope_sheet, bare) = match n.rsplit_once('!') {
@@ -473,9 +475,9 @@ impl<'h> Evaluator<'h> {
             },
             None => (self.sheet, n),
         };
-        if let Some(def) = wb.name(bare, scope_sheet) {
-            let text = def.formula.clone();
-            let scope = def.scope.unwrap_or(self.sheet);
+        // xljs: the name from the outline, which may build it for the call.
+        if let Some((text, scope)) = wb.name(bare, scope_sheet).map(|def| (def.formula.clone(), def.scope)) {
+            let scope = scope.unwrap_or(self.sheet);
             // Each use parses and evaluates the definition again: names that each use the one
             // before twice double the work per name, so it is charged.
             if !self.spend(text.len() as u64) {
@@ -501,8 +503,7 @@ impl<'h> Evaluator<'h> {
             };
         }
         // A table name alone means its data body.
-        if let Some((si, ti)) = wb.table(bare)
-            && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))
+        if let Some((si, t)) = wb.table(bare)
             && let Some(d) = t.data_range()
         {
             return Ev::R(vec![Area { sheet: si, range: d }]);
@@ -511,14 +512,10 @@ impl<'h> Evaluator<'h> {
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {
-        let wb = self.host.workbook();
-        let found = if s.table.is_empty() {
-            wb.sheet(self.sheet).and_then(|sh| sh.tables.iter().position(|t| t.range.contains(self.at)).map(|ti| (self.sheet, ti)))
-        } else {
-            wb.table(&s.table)
-        };
-        let Some((si, ti)) = found else { return err(CellError::Ref) };
-        let Some(t) = wb.sheet(si).and_then(|sh| sh.tables.get(ti)) else { return err(CellError::Ref) };
+        // xljs: the table itself from the outline, not its place in a sheet's list.
+        let wb = self.host.outline();
+        let found = if s.table.is_empty() { wb.table_at(self.sheet, self.at).map(|t| (self.sheet, t)) } else { wb.table(&s.table) };
+        let Some((si, t)) = found else { return err(CellError::Ref) };
         let mut r0 = t.range.start.row;
         let mut r1 = t.range.end.row;
         let data = t.data_range();
@@ -617,7 +614,7 @@ impl<'h> Evaluator<'h> {
             };
         }
         let v = self.value(x);
-        let sys = self.host.workbook().date_system;
+        let sys = self.host.outline().date_system();
         Ev::V(map_unary(
             &v,
             &|n| match op {
@@ -728,7 +725,7 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    acc = binary_values(o, &acc, &y, self.host.outline().date_system());
                 }
                 Ev::V(acc)
             }
@@ -770,7 +767,7 @@ mod fuel_tests {
         wb: Workbook,
     }
     impl Host for Empty {
-        fn workbook(&self) -> &Workbook {
+        fn book(&self) -> &dyn crate::Cells {
             &self.wb
         }
         fn cell_value(&mut self, _sheet: usize, _c: CellRef) -> Value {
@@ -809,7 +806,7 @@ mod fuel_tests {
         wb: Workbook,
     }
     impl Host for Stored {
-        fn workbook(&self) -> &Workbook {
+        fn book(&self) -> &dyn crate::Cells {
             &self.wb
         }
         fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
