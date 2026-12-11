@@ -444,7 +444,8 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
             }
             Ok(Value::new_number(ctx.clone(), *f))
         }
-        CellRawValue::String(s) | CellRawValue::Lazy(s) => {
+        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+            let s = raw_text(raw);
             if s.is_empty() {
                 return Ok(Value::new_null(ctx.clone()));
             }
@@ -457,10 +458,20 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
     }
 }
 
+/// The text of a cell that holds plain text (a text value, or one not yet read from the shared
+/// strings), "" for anything else.
+pub(crate) fn raw_text(raw: &CellRawValue) -> &str {
+    match raw {
+        CellRawValue::String(s) => s,
+        CellRawValue::Lazy(s) => s,
+        _ => "",
+    }
+}
+
 fn has_value(c: &umya_spreadsheet::Cell) -> bool {
     match c.raw_value() {
         CellRawValue::Empty => false,
-        CellRawValue::String(s) | CellRawValue::Lazy(s) => !s.is_empty(),
+        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => !raw_text(raw).is_empty(),
         _ => true,
     }
 }
@@ -480,7 +491,10 @@ impl Used {
     pub(crate) fn has(self, c: &umya_spreadsheet::Cell) -> bool {
         let filled = match c.raw_value() {
             CellRawValue::Empty => false,
-            CellRawValue::String(s) | CellRawValue::Lazy(s) => !if self.skip_blank { s.trim().is_empty() } else { s.is_empty() },
+            raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+                let s = raw_text(raw);
+                !if self.skip_blank { s.trim().is_empty() } else { s.is_empty() }
+            }
             _ => true,
         };
         filled || (!self.skip_blank && c.is_formula()) || (self.formats && *c.style() != umya_spreadsheet::Style::default())
@@ -902,7 +916,7 @@ pub(super) fn install(n: &N) {
             let (col, row) = cell_at(a, b, &sheet, &r)?;
             let c = b.cell_mut(&sheet, col, row).map_err(|e| a.throw(&e))?;
             let text = match c.raw_value() {
-                CellRawValue::String(s) | CellRawValue::Lazy(s) => s.to_string(),
+                raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => raw_text(raw).to_string(),
                 CellRawValue::RichText(t) => t.text().to_string(),
                 _ if reading.is_none() => String::new(),
                 _ => return Err(a.throw(&err!("xlsx.phoneticNotText", r.clone()))),
