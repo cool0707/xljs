@@ -50,7 +50,7 @@ Excel の COM から読む `Text` は列幅で変わる（`####`、桁の切り�
 
 ## 3. 直したもの
 
-### 3.1 Excel で開けなくなる・内容が変わる（umya のフォーク。`docs/design/pdf-design.md` 7 章）
+### 3.1 Excel で開けなくなる・内容が変わる（spreadsheet-core。`docs/design/pdf-design.md` 7 章）
 
 - U+0001 などの制御文字を含む文字列を書くと、ブック全体が Excel で開けなかった（`_xHHHH_` で書く）。文字列 `_x000D_` が Excel で CR になっていた。
 - 図形を含むブックを保存すると Excel で開けなかった・図形が消えた（空の `<a:ln/>`、空の `<a:prstGeom/>`）。

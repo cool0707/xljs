@@ -32,7 +32,7 @@ xljs.exe（と、`xljs pack` で作る exe）のサイズの内訳、すでに�
 | 開発モード（CodeMirror・Prettier・`dev*`） | 1.60MB | 0.49MB |
 | グラフ（AG Charts・Frappe Gantt・`chart*`） | 1.48MB | 0.45MB |
 | Font Awesome | 0.35MB | 0.28MB（woff2 は圧縮済み） |
-| 図形の定義（`preset_shapes.xml` ほか。umya のフォークの `presets.zip`） | 0.30MB | 0.03MB |
+| 図形の定義（`preset_shapes.xml` ほか。spreadsheet-core の `presets.zip`） | 0.30MB | 0.03MB |
 | prelude.js | 0.25MB | 0.07MB |
 | d.ts・メッセージ・フォーム／表・Day.js ほか | 0.5MB | 0.2MB |
 | 合計 | 4.5MB | 1.5MB |
@@ -46,7 +46,7 @@ xljs.exe（と、`xljs pack` で作る exe）のサイズの内訳、すでに�
 - `src/api/dayjs`（`DAYJS_FILES`）
 - `src/i18n/locales/*.json`（`LOCALE_FILES`。フォルダの `.json` はすべて入る）
 - `prelude.js`、`types/xljs.d.ts`、`docs/ai/prompt.md`
-- 図形の定義（`preset_shapes.xml`・`preset_text_warps.xml`）は umya のフォークが deflate の zip（`src/drawingml/presets.zip`）で持ち、初めて使うときに展開する
+- 図形の定義（`preset_shapes.xml`・`preset_text_warps.xml`）は spreadsheet-core が deflate の zip（`src/drawingml/presets.zip`）で持ち、初めて使うときに展開する
 
 結果: 15.98MB → 12.94MB（−3.0MB）。展開は zip と同じ flate2（zlib-rs）で、コードはほとんど増えない。
 展開にかかる時間は prelude（250KB）で 1ms 程度。
@@ -107,11 +107,11 @@ natives は機能ごとに `sqlite::install` などで登録しているので�
   oxc など実行速度に関係しないクレートだけ `[profile.release.package.*]` で `z` にする案は未計測。
 - **`panic = "abort"`**: 例外処理の表が減るが、`catch_unwind` を使っている箇所があるので確認が要る。
 - **UPX での圧縮**: 半分ほどになるが、ウイルス対策ソフトの誤検知が多く、業務の配布には向かない。
-- **umya-spreadsheet の依存を feature で外す**（暗号系・html5gum。フォークで可能）: 効果は 100KB 程度。
+- **umya-spreadsheet の依存を feature で外す**（暗号系・html5gum。spreadsheet-core で可能）: 効果は 100KB 程度。
 
 ## 4. 数式の計算エンジンを足したとき（2026-11）
 
-`book.calculate()` のために GridCraft の計算エンジンを取り込んだ（umya-spreadsheet のフォークの `gridcraft/`、`docs/design/calc-design.md`）。
+`book.calculate()` のために GridCraft の計算エンジンを取り込んだ（spreadsheet-core の `gridcraft/`、`docs/design/calc-design.md`）。
 
 | | Linux x64（`cargo build --release`） |
 |---|---|

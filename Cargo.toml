@@ -49,16 +49,15 @@ subsetter = { version = "0.2", default-features = false }
 # Markdown to HTML: the manuals of test cases (src/testing/manual.rs), for their preview and PDF.
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 # The formula engine that xljs and RAS share: parser, function library, dependency graph and
-# recalculation, from GridCraft with the changes for Japanese Excel. It is in the
-# umya-spreadsheet fork (gridcraft/, its README.md), on the same branch as umya-spreadsheet
-# (excel-compat); CI builds against the fork's branch of the same name instead, when there is
-# one (tools/umya-branch.sh).
-gridcraft-core = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
-gridcraft-formula = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
-gridcraft-functions = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
-gridcraft-model = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
-gridcraft-calc = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
-gridcraft-xlsx-formulas = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+# recalculation, from GridCraft with the changes for Japanese Excel. It is in spreadsheet-core
+# (gridcraft/, its README.md), on the same branch as umya-spreadsheet (main); CI builds against
+# spreadsheet-core's branch of the same name instead, when there is one (tools/core-branch.sh).
+gridcraft-core = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-formula = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-functions = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-model = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-calc = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-xlsx-formulas = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -129,9 +128,9 @@ panic = "unwind"
 
 # umya-spreadsheet with fixes xljs needs (alignment shrinkToFit, inline rich
 # text, array formulas, pictures placed in cells, charts, what Excel needs to
-# open a saved workbook): a branch of the fork based on the 3.1.1 release
-# (docs/design/pdf-design.md chapter 7). Leave this pointing at excel-compat:
-# CI builds against the fork's branch of the same name as this branch when
-# there is one (tools/umya-branch.sh).
+# open a saved workbook): spreadsheet-core, the fork of umya-spreadsheet based
+# on the 3.1.1 release (docs/design/pdf-design.md chapter 7). Leave this
+# pointing at main: CI builds against spreadsheet-core's branch of the same
+# name as this branch when there is one (tools/core-branch.sh).
 [patch.crates-io]
-umya-spreadsheet = { git = "https://github.com/cool0707/umya-spreadsheet", branch = "excel-compat" }
+umya-spreadsheet = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
