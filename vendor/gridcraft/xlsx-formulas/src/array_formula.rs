@@ -140,25 +140,33 @@ fn remove_at(e: Expr) -> Expr {
 /// Rewrites the legacy cell formulas at `cells` (model sheet index, positions) to their
 /// dynamic-array reading, with `@` where Excel intersects. Runs once names and tables are loaded.
 pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
+    apply_legacy_in(wb, cells, functions);
+}
+
+/// xljs: [`apply_legacy`] for any holder of the cells: the formulas are read and replaced through
+/// `gridcraft_calc::Cells`, names and tables are those of its outline.
+pub(crate) fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
     // Defined names do not change during the pass: each is analysed once for all the cells.
     let mut names = NameCache::default();
     for (si, positions) in cells {
-        let Some(sheet) = wb.sheet(si) else { continue };
+        if book.outline().sheet(si).is_none() {
+            continue;
+        }
         let mut changed = Vec::new();
         for at in positions {
-            let Some(formula) = sheet.cell(at).and_then(|c| c.formula.as_deref()) else { continue };
-            if let Some(f) = legacy(wb, si, at, formula, functions, &mut names) {
+            let Some((array, expr)) = gridcraft_calc::with_cell(&*book, si, at, |cell| cell.formula.map(|f| (f.array(), f.expr()))).flatten() else {
+                continue;
+            };
+            if array.is_some() {
+                continue;
+            }
+            let Some(expr) = expr else { continue };
+            if let Some(f) = legacy_expr(book.outline(), si, at, expr, functions, &mut names) {
                 changed.push((at, f));
             }
         }
-        if changed.is_empty() {
-            continue;
-        }
-        let Some(sheet) = wb.sheet_mut(si) else { continue };
         for (at, f) in changed {
-            if let Some(cell) = sheet.cells.get_mut(at) {
-                cell.formula = Some(Arc::new(f));
-            }
+            book.set_formula(si, at, f);
         }
     }
 }
@@ -169,7 +177,12 @@ pub(crate) fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula
     if formula.array.is_some() {
         return None;
     }
-    let expr = formula.expr_arc()?;
+    legacy_expr(wb, sheet, at, formula.expr_arc()?, functions, names)
+}
+
+/// xljs: [`legacy`] of a parsed formula that is not a legacy array formula (split off, so that
+/// `apply_legacy_in` needs no `Formula` of the model).
+fn legacy_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: Arc<Expr>, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
     let mut legacy = Legacy::new(wb, at, functions, names);
     let out = legacy.formula(expr.as_ref().clone(), sheet);
     if legacy.certain && legacy.complete {

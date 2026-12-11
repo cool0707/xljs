@@ -45,6 +45,12 @@ pub fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>, functi
     array_formula::apply_legacy(wb, cells, functions);
 }
 
+/// [`apply_legacy`] for a host whose own workbook holds the cells: the formulas are read and
+/// replaced through [`gridcraft_calc::Cells`]; the names and tables are those of its outline.
+pub fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
+    array_formula::apply_legacy_in(book, cells, functions);
+}
+
 /// The defined names analysed so far for [`save_as`] and [`legacy_reading`]: each is analysed once
 /// for all the formulas that refer to it. It holds as long as the workbook's names and tables do
 /// not change.

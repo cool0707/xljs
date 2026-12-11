@@ -692,6 +692,7 @@ dependencies = [
 name = "gridcraft-xlsx-formulas"
 version = "0.19.1"
 dependencies = [
+ "gridcraft-calc",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-functions",
