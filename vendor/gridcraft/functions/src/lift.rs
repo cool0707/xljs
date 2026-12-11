@@ -89,12 +89,13 @@ fn scan_len(spec: &FnSpec, args: &[Arg]) -> usize {
         return 0;
     }
     // SUMIF and AVERAGEIF read the optional third range only at the coordinates of the first.
-    let first = args.first().and_then(|a| if let Value::Array(arr) = &a.value { Some(arr.data.len()) } else { None });
-    let lens = args.iter().enumerate().filter(|(i, _)| !spec.is_scalar_arg(*i)).filter_map(|(i, a)| match &a.value {
-        Value::Array(arr) if scans => Some(arr.rows.max(arr.cols)),
-        Value::Array(arr) if i == 2 && matches!(spec.name, "SUMIF" | "AVERAGEIF") => Some(arr.data.len().min(first.unwrap_or(usize::MAX))),
-        Value::Array(arr) => Some(arr.data.len()),
-        _ => None,
+    // xljs: by `Arg::dims`, which knows a window's size as it does an array's.
+    let first = args.first().and_then(Arg::dims).map(|(r, c)| r * c);
+    let lens = args.iter().enumerate().filter(|(i, _)| !spec.is_scalar_arg(*i)).filter_map(|(i, a)| match a.dims() {
+        Some((r, c)) if scans => Some(r.max(c)),
+        Some((r, c)) if i == 2 && matches!(spec.name, "SUMIF" | "AVERAGEIF") => Some((r * c).min(first.unwrap_or(usize::MAX))),
+        Some((r, c)) => Some(r * c),
+        None => None,
     });
     if scans { lens.max().unwrap_or(0) } else { lens.fold(0, usize::saturating_add) }
 }

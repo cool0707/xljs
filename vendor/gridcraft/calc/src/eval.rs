@@ -137,6 +137,12 @@ pub trait Host {
     fn block(&mut self, _sheet: usize, _range: RangeRef) -> Option<Arc<gridcraft_functions::Block>> {
         None
     }
+    /// xljs: the range as rows of a block the host keeps of its columns, for an argument that
+    /// can be a window (`gridcraft_functions::reads_window`): no array is built for it. `None`:
+    /// the range is read as any other.
+    fn window(&mut self, _sheet: usize, _range: RangeRef) -> Option<gridcraft_functions::Window> {
+        None
+    }
     /// Calls `f` on each stored value of a block, row-major (formula cells evaluated first),
     /// until `f` returns false. `false` when this host can't (callers use `range_values`).
     fn visit_range(&mut self, _sheet: usize, _range: RangeRef, _f: &mut dyn FnMut(&Value) -> bool) -> bool {
@@ -402,6 +408,22 @@ impl<'h> Evaluator<'h> {
         }
         let data = self.host.range_values(a.sheet, range);
         (Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)), None)
+    }
+
+    /// xljs: the area as a window of what the host keeps of its columns ([`Host::window`]), for
+    /// an argument that can be one. It counts against the cell's work as the array would.
+    pub(crate) fn area_window(&mut self, a: &Area) -> Option<gridcraft_functions::Window> {
+        if a.range.is_single() {
+            return None;
+        }
+        let range = self.read_range(a);
+        let cells = u64::from(range.height()) * u64::from(range.width());
+        if cells > MAX_CELLS {
+            return None;
+        }
+        let window = self.host.window(a.sheet, range)?;
+        // (Out of work: reading the array says so.)
+        self.spend(cells).then_some(window)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's

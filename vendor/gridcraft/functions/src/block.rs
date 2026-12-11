@@ -80,18 +80,109 @@ impl Block {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Windows
+
+/// Rows of a kept block, given to a function in place of an array: the range a formula reads
+/// when the engine keeps the columns it is in (a range that moves or grows with the row of its
+/// formula is a different range in every formula, and no array is built for each). Only the
+/// arguments [`reads_window`] names are given one.
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub block: Arc<Block>,
+    /// The first row of the range in the block.
+    pub row: usize,
+    pub rows: usize,
+}
+
+impl Window {
+    /// The window's values: `None` when it does not lie in its block.
+    pub fn of(block: Arc<Block>, row: usize, rows: usize) -> Option<Window> {
+        (rows > 0 && row.checked_add(rows)? <= block.array.rows).then_some(Window { block, row, rows })
+    }
+
+    pub fn cols(&self) -> usize {
+        self.block.array.cols
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows * self.cols()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Whether argument `i` of the function `name` may be a [`Window`]: the table of a lookup, the
+/// ranges of the functions that count or add by criteria. They read it through [`Table`].
+pub fn reads_window(name: &str, i: usize) -> bool {
+    match name {
+        "VLOOKUP" | "HLOOKUP" | "MATCH" | "XMATCH" => i == 1,
+        "COUNTIF" => i == 0,
+        "SUMIF" | "AVERAGEIF" => i == 0 || i == 2,
+        "COUNTIFS" => i % 2 == 0,
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 0 || i % 2 == 1,
+        _ => false,
+    }
+}
+
+/// The values of an argument that is a range, an array or a single value, as the functions
+/// [`reads_window`] names read them: row by row, whether the argument is an array or a window.
+pub(crate) struct Table<'a> {
+    array: Cow<'a, Array>,
+    /// The first row of the table in `array`.
+    row: usize,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    /// The kept block `array` is of.
+    pub(crate) block: Option<&'a Block>,
+}
+
+impl<'a> Table<'a> {
+    pub(crate) fn of(arg: &'a crate::Arg) -> Table<'a> {
+        if let Some(w) = &arg.window {
+            let a = w.block.array.as_ref();
+            return Table { array: Cow::Borrowed(a), row: w.row, rows: w.rows, cols: a.cols, block: Some(&w.block) };
+        }
+        let array = crate::util::as_array(&arg.value);
+        let (rows, cols) = (array.rows, array.cols);
+        Table { array, row: 0, rows, cols, block: arg.block() }
+    }
+
+    /// The first row of the table in its block.
+    pub(crate) fn row(&self) -> usize {
+        self.row
+    }
+
+    /// The values, row by row.
+    pub(crate) fn data(&self) -> &[Value] {
+        self.array.data.get(self.row * self.cols..(self.row + self.rows) * self.cols).unwrap_or(&[])
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows * self.cols
+    }
+
+    pub(crate) fn get(&self, r: usize, c: usize) -> Option<&Value> {
+        if r < self.rows && c < self.cols { self.array.data.get((self.row + r) * self.cols + c) } else { None }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Exact matches
 
-/// First and last position of a key.
-type Span = (u32, u32);
-
-/// Where each distinct value of a line is first and last, by what an exact lookup compares:
-/// numbers by their value, text without regard to case, logicals.
+/// Where each distinct value of a line is, by what an exact lookup compares: numbers by their
+/// value, text without regard to case, logicals. The positions of a key are in rising order, so
+/// the first and the last of them inside any stretch of the line are found by bisection (a
+/// [`Window`] is a stretch of a kept column).
 #[derive(Default)]
 pub(crate) struct Exact {
-    numbers: HashMap<u64, Span>,
-    texts: HashMap<Arc<str>, Span>,
-    bools: [Option<Span>; 2],
+    numbers: HashMap<u64, u32>,
+    texts: HashMap<Arc<str>, u32>,
+    bools: [Option<u32>; 2],
+    /// Key `k` is at `positions[starts[k]..starts[k + 1]]`.
+    starts: Vec<u32>,
+    positions: Vec<u32>,
 }
 
 /// What the index knows of a needle.
@@ -122,45 +213,84 @@ fn fold(t: &str) -> Cow<'_, str> {
 impl Exact {
     fn of<'a>(values: impl Iterator<Item = &'a Value>) -> Exact {
         let mut ix = Exact::default();
-        let put = |slot: &mut Span, i: u32| slot.1 = i;
-        for (i, v) in values.enumerate() {
-            let Ok(i) = u32::try_from(i) else { break };
-            match v {
-                Value::Number(n) => {
-                    if let Some(k) = number_key(*n) {
-                        put(ix.numbers.entry(k).or_insert((i, i)), i);
-                    }
-                }
-                Value::Text(t) => match fold(t) {
+        // The key of each entry (`NONE`: a value the index does not hold), then the entries by key.
+        const NONE: u32 = u32::MAX;
+        let mut keys: Vec<u32> = Vec::new();
+        let mut count: Vec<u32> = Vec::new();
+        for v in values {
+            if keys.len() >= NONE as usize {
+                break;
+            }
+            let next = count.len() as u32;
+            let k = match v {
+                Value::Number(n) => number_key(*n).map(|k| *ix.numbers.entry(k).or_insert(next)),
+                Value::Text(t) => Some(match fold(t) {
                     // Text already in lowercase is the key itself: nothing is copied.
-                    Cow::Borrowed(_) => put(ix.texts.entry(Arc::clone(t)).or_insert((i, i)), i),
-                    Cow::Owned(f) => match ix.texts.get_mut(f.as_str()) {
-                        Some(slot) => put(slot, i),
+                    Cow::Borrowed(_) => *ix.texts.entry(Arc::clone(t)).or_insert(next),
+                    Cow::Owned(f) => match ix.texts.get(f.as_str()) {
+                        Some(k) => *k,
                         None => {
-                            ix.texts.insert(Arc::from(f), (i, i));
+                            ix.texts.insert(Arc::from(f), next);
+                            next
                         }
                     },
-                },
-                Value::Bool(b) => match &mut ix.bools[usize::from(*b)] {
-                    Some(slot) => put(slot, i),
-                    slot @ None => *slot = Some((i, i)),
-                },
-                Value::Empty | Value::Error(_) | Value::Array(_) => {}
+                }),
+                Value::Bool(b) => Some(*ix.bools[usize::from(*b)].get_or_insert(next)),
+                Value::Empty | Value::Error(_) | Value::Array(_) => None,
+            };
+            if let Some(k) = k {
+                if k == next {
+                    count.push(0);
+                }
+                if let Some(n) = count.get_mut(k as usize) {
+                    *n += 1;
+                }
+            }
+            keys.push(k.unwrap_or(NONE));
+        }
+        let mut starts = Vec::with_capacity(count.len() + 1);
+        let mut total = 0u32;
+        for n in &count {
+            starts.push(total);
+            total += n;
+        }
+        starts.push(total);
+        let mut fill = starts.clone();
+        let mut positions = vec![0u32; total as usize];
+        for (i, k) in keys.iter().enumerate() {
+            if let Some(at) = fill.get_mut(*k as usize) {
+                if let Some(slot) = positions.get_mut(*at as usize) {
+                    *slot = i as u32;
+                }
+                *at += 1;
             }
         }
+        ix.starts = starts;
+        ix.positions = positions;
         ix
     }
 
-    /// The first entry (the last when `reverse`) that may equal `x`.
-    pub(crate) fn find(&self, x: &Value, reverse: bool) -> Found {
-        let span = match x {
+    /// The first entry (the last when `reverse`) of the stretch `from..to` of the line that may
+    /// equal `x`.
+    pub(crate) fn find(&self, x: &Value, reverse: bool, from: usize, to: usize) -> Found {
+        let key = match x {
             Value::Number(n) => number_key(*n).and_then(|k| self.numbers.get(&k)).copied(),
             Value::Text(t) => self.texts.get(&*fold(t)).copied(),
             Value::Bool(b) => self.bools[usize::from(*b)],
             Value::Empty | Value::Error(_) | Value::Array(_) => return Found::Unknown,
         };
-        match span {
-            Some((first, last)) => Found::At(if reverse { last } else { first } as usize),
+        let at = key.and_then(|k| {
+            let k = k as usize;
+            let all = self.positions.get(*self.starts.get(k)? as usize..*self.starts.get(k + 1)? as usize)?;
+            if reverse {
+                let n = all.partition_point(|p| (*p as usize) < to);
+                all.get(n.checked_sub(1)?).copied().filter(|p| *p as usize >= from)
+            } else {
+                all.get(all.partition_point(|p| (*p as usize) < from)).copied().filter(|p| (*p as usize) < to)
+            }
+        });
+        match at {
+            Some(p) => Found::At(p as usize),
             None => Found::Nowhere,
         }
     }
@@ -230,11 +360,12 @@ impl Typed {
         Typed { slots, texts }
     }
 
-    /// Clears `mask` where the value does not meet `c`. `mask` is as long as the block.
-    pub(crate) fn keep_matching(&self, c: &Criterion, mask: &mut [bool]) {
+    /// Clears `mask` where the value does not meet `c`. `mask` is for the values from `from` on
+    /// (all of the block, or the rows of a [`Window`]).
+    pub(crate) fn keep_matching(&self, c: &Criterion, mask: &mut [bool], from: usize) {
         let text: Vec<bool> = self.texts.iter().map(|t| c.matches(&Value::Text(Arc::clone(t)))).collect();
         let empty = c.matches(&Value::Empty);
-        for (m, s) in mask.iter_mut().zip(&self.slots) {
+        for (m, s) in mask.iter_mut().zip(self.slots.iter().skip(from)) {
             if *m {
                 *m = match *s {
                     Slot::Text(id) => text.get(id as usize).copied().unwrap_or(false),
@@ -275,7 +406,7 @@ mod tests {
             Value::text("àb"),
         ]);
         let ix = b.exact(LineId::Column(0));
-        let at = |x: Value, reverse| match ix.find(&x, reverse) {
+        let at = |x: Value, reverse| match ix.find(&x, reverse, 0, 10) {
             Found::At(p) => Some(p),
             Found::Nowhere => None,
             Found::Unknown => Some(usize::MAX),
@@ -291,6 +422,16 @@ mod tests {
         assert_eq!(at(Value::Empty, false), Some(usize::MAX));
         // The same index again.
         assert!(Arc::ptr_eq(&ix, &b.exact(LineId::Column(0))));
+        // In a stretch of the line.
+        let within = |x: Value, reverse, from, to| match ix.find(&x, reverse, from, to) {
+            Found::At(p) => Some(p),
+            Found::Nowhere => None,
+            Found::Unknown => Some(usize::MAX),
+        };
+        assert_eq!((within(Value::text("apple"), false, 1, 10), within(Value::text("apple"), true, 1, 10)), (Some(2), Some(2)));
+        assert_eq!((within(Value::text("apple"), false, 3, 10), within(Value::text("apple"), true, 0, 2)), (None, Some(0)));
+        assert_eq!((within(Value::Number(2.0), false, 2, 8), within(Value::Number(2.0), true, 2, 7)), (Some(7), None));
+        assert_eq!(within(Value::text("àb"), true, 0, 9), Some(6));
     }
 
     #[test]
@@ -312,9 +453,12 @@ mod tests {
         for c in ["apple", "a*", "<>apple", "12", ">5", "<>", "=", "", "*", "<>*", "TRUE", "#DIV/0!", "<b", "0.3", "<>12"] {
             let c = Criterion::parse(&Value::text(c));
             let mut mask = vec![true; values.len()];
-            b.typed().keep_matching(&c, &mut mask);
+            b.typed().keep_matching(&c, &mut mask, 0);
             let plain: Vec<bool> = values.iter().map(|v| c.matches(v)).collect();
             assert_eq!(mask, plain, "{c:?}");
+            let mut part = vec![true; 5];
+            b.typed().keep_matching(&c, &mut part, 3);
+            assert_eq!(part, plain[3..8], "{c:?} from the fourth");
         }
     }
 }

@@ -80,7 +80,7 @@ pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
 
-pub use block::Block;
+pub use block::{Block, Window, reads_window};
 pub use ets::Timeline;
 // xljs: whether the byte functions (LENB…) count as a double-byte Excel does.
 pub use text::{phonetic_form, set_dbcs};
@@ -98,20 +98,35 @@ pub struct Arg {
     /// xljs: the block `value` is the array of, when the engine keeps the range's values for the
     /// calculation (see [`Block`]).
     pub block: Option<std::sync::Arc<Block>>,
+    /// xljs: the argument is these rows of a kept block, and `value` is empty: no array was built
+    /// for it. Only for the arguments [`reads_window`] names (see [`Window`]).
+    pub window: Option<Window>,
 }
 
 impl Arg {
     /// A literal (non-reference) argument.
     pub fn val(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: false, blank_value: false, block: None }
+        Arg { value: value.into(), from_ref: false, blank_value: false, block: None, window: None }
     }
     /// An argument that came from a cell or range reference.
     pub fn reference(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: true, blank_value: false, block: None }
+        Arg { value: value.into(), from_ref: true, blank_value: false, block: None, window: None }
     }
     /// xljs: an argument that is a range whose values the engine keeps.
     pub fn kept(block: std::sync::Arc<Block>) -> Arg {
-        Arg { value: Value::Array(std::sync::Arc::clone(block.array())), from_ref: true, blank_value: false, block: Some(block) }
+        Arg { value: Value::Array(std::sync::Arc::clone(block.array())), from_ref: true, blank_value: false, block: Some(block), window: None }
+    }
+    /// xljs: an argument that is rows of a kept block.
+    pub fn window(window: Window) -> Arg {
+        Arg { value: Value::Empty, from_ref: true, blank_value: false, block: None, window: Some(window) }
+    }
+    /// xljs: the rows and columns of an argument that is an array or a window.
+    pub fn dims(&self) -> Option<(usize, usize)> {
+        match (&self.window, &self.value) {
+            (Some(w), _) => Some((w.rows, w.cols())),
+            (None, Value::Array(a)) => Some((a.rows, a.cols)),
+            _ => None,
+        }
     }
     /// xljs: the block of the argument, while `value` is still its array.
     pub(crate) fn block(&self) -> Option<&Block> {

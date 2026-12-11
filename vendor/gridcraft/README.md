@@ -176,6 +176,20 @@ Each change is marked with a comment that starts with `xljs:`.
   ignored test `timings` measures (60,000 rows, release build, before → after: 300 VLOOKUPs 3,667
   → 62 ms, 300 INDEX/MATCH 2,094 → 41 ms, 300 XLOOKUPs 2,114 → 37 ms, 100 SUMIFS of two criteria
   2,401 → 79 ms, 300 VLOOKUPs into a table with three columns of formulas 9,227 → 220 ms).
+  A range that moves or grows with the row of its formula (`VLOOKUP(A2,D2:F5000,3,0)` filled down
+  without `$`, `COUNTIF($B$2:B2,B2)`) is another range in every formula, so none is read twice:
+  2,000 such VLOOKUPs into 60,000 rows took 20 s and 60,000 growing COUNTIFs 333 s. For the
+  arguments `gridcraft_functions::reads_window` names (the table of VLOOKUP, HLOOKUP, MATCH and
+  XMATCH; the ranges of COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS and MINIFS) the pass keeps the
+  columns of such ranges from the top of the sheet to its last used row as one block, a cover,
+  from the second range read in them (`Host::window`, `Evaluator::area_window`,
+  `PassHost::window`, the covers in `recalc/blocks.rs`), and the argument is a `Window` of it
+  (`Arg::window`: rows of the block; `value` is empty and no array is built). Those functions
+  read their ranges through `Table` (`functions/src/block.rs`), which is an array or a window;
+  the index of a column lists every position of a key, so the first one inside a window is
+  found by bisection. A cover is made only of columns that hold constants alone and no spilled
+  value (it reads rows the formula did not name, and must calculate nothing for them); other
+  columns are read as before.
 
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.

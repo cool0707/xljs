@@ -299,6 +299,91 @@ fn table(rows: u32) -> Workbook {
     wb
 }
 
+/// 120 records in A2:E121, constants alone but for D: a key (text in mixed case, numbers,
+/// logicals, blanks and an error among them, with repeats), a group, a number, a formula on the
+/// number, and a number as text.
+fn constants() -> Workbook {
+    let mut wb = book(&[("A1", "Key"), ("B1", "Group"), ("C1", "Amount"), ("D1", "Double"), ("E1", "Code")]);
+    for r in 2..=121u32 {
+        let key = match r % 17 {
+            0 => "12".to_string(),
+            3 => "TRUE".to_string(),
+            5 => String::new(),
+            7 => "#N/A".to_string(),
+            9 => format!("KEY{}", r % 5),
+            _ => format!("key{}", r % 23),
+        };
+        put(&mut wb, &format!("A{r}"), &key);
+        put(&mut wb, &format!("B{r}"), ["g1", "G1", "g2", "other", ""][(r % 5) as usize]);
+        put(&mut wb, &format!("C{r}"), &format!("{}", (r * 7) % 31));
+        put(&mut wb, &format!("D{r}"), &format!("=C{r}*2"));
+        put(&mut wb, &format!("E{r}"), &format!("'{}", r % 9));
+    }
+    wb
+}
+
+/// Calculates `wb` with the covers and without and compares what `range` shows; returns it with
+/// the number of covers made.
+fn both_covered(wb: &Workbook, range: &str) -> (Vec<(String, Value)>, usize) {
+    blocks::covers_since();
+    let with = shown(wb, range);
+    let covers = blocks::covers_since();
+    let without = blocks::without(|| shown(wb, range));
+    assert_eq!(blocks::covers_since(), 0);
+    for (w, o) in with.iter().zip(&without) {
+        assert_eq!(w, o, "with the covers, and without");
+    }
+    (with, covers)
+}
+
+#[test]
+fn ranges_that_move_with_their_formula_are_windows() {
+    let mut wb = constants();
+    let needles = ["\"KEY3\"", "\"key21\"", "12", "TRUE", "\"zz\"", "\"k*1\"", "\"\"", "\"Key0\"", "\"12\"", "#N/A"];
+    for r in 2..=121u32 {
+        let n = needles[(r as usize) % needles.len()];
+        let f = [
+            // A table that moves down with the formula, and one that runs past the last row.
+            format!("=VLOOKUP({n},A{r}:C{},3,FALSE)", r + 40),
+            format!("=VLOOKUP({n},A{r}:C{},2,FALSE)", r + 1000),
+            format!("=VLOOKUP(C{r},C{r}:E{},3,TRUE)", r + 40),
+            format!("=HLOOKUP(A{r},A{r}:C{},4,FALSE)", r + 12),
+            format!("=MATCH({n},A{r}:A{},0)", r + 60),
+            format!("=MATCH(15,C$2:C{},1)+MATCH(15,C{r}:C{},-1)", r + 35, r + 35),
+            format!("=XMATCH({n},A{r}:A{},0,-1)", r + 60),
+            format!("=XMATCH({n},A{r}:A{},2)", r + 60),
+            // Ranges that grow.
+            format!("=COUNTIF($B$2:B{},B{r})", r + 31),
+            format!("=SUMIF($B$2:B{},B{r},$C$2:C{})", r + 31, r + 31),
+            format!("=SUMIF(B{r}:B{},\"g1\",C{r})", r + 40),
+            format!("=AVERAGEIF(B$2:B{},\"<>g1\",C$2:C{})", r + 31, r + 31),
+            format!("=SUMIFS(C{r}:C{},B{r}:B{},B{r},A{r}:A{},\"<>key1\")", r + 50, r + 50, r + 50),
+            format!("=COUNTIFS(B{r}:B{},\"g*\",C{r}:C{},\">\"&C{r},E{r}:E{},\"<5\")", r + 45, r + 45, r + 45),
+            format!("=MAXIFS(C{r}:C{},B{r}:B{},\"other\")-MINIFS(C{r}:C{},A{r}:A{},\"key*\")", r + 45, r + 45, r + 45, r + 45),
+            format!("=AVERAGEIFS(C{r}:C{},B{r}:B{},\"\")", r + 300, r + 300),
+            // Several needles and criteria at once.
+            format!("=SUM(COUNTIF(B{r}:B{},{{\"g1\",\"g2\",\"\"}}))", r + 40),
+            format!("=SUM(IFERROR(MATCH({{\"key3\",\"zz\",12}},A{r}:A{},0),0))", r + 40),
+            // Columns with formulas, and with a spilled array, are read as before.
+            format!("=VLOOKUP({n},A{r}:D{},4,FALSE)", r + 40),
+            format!("=COUNTIF(D{r}:D{},\">20\")", r + 40),
+            format!("=COUNTIF(AA{r}:AA{},\">3\")+COUNTIF(AC{r}:AC{},\">3\")", r + 40, r + 40),
+        ];
+        for (i, text) in f.iter().enumerate() {
+            formula(&mut wb, at(r - 1, 6 + i as u32), text);
+        }
+    }
+    // An array that spills from the first row, and one from lower down into a column whose
+    // cover was made before it.
+    put(&mut wb, "AA1", "=SEQUENCE(50)");
+    put(&mut wb, "AB60", "=SEQUENCE(3,3)");
+    let (shown, covers) = both_covered(&wb, "G2:AA121");
+    assert!(covers >= 5, "{covers} covers");
+    assert_eq!(value(&shown, "O2"), Value::Number(7.0));
+    assert!(shown.iter().any(|(_, v)| *v == Value::Error(CellError::NA)));
+    assert!(shown.iter().filter(|(_, v)| matches!(v, Value::Number(_))).count() > 1500);
+}
+
 fn formula(wb: &mut Workbook, c: CellRef, text: &str) {
     wb.sheet_mut(0).unwrap().cells.set(c, Cell::formula(Formula::new(text)));
 }

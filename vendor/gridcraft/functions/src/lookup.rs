@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 use gridcraft_core::{Array, CellError, Value, col_to_letters, compare};
 
-use crate::block::{Block, Found, LineId, MIN_LEN};
+use crate::block::{Block, Found, LineId, MIN_LEN, Table};
 use crate::criteria::{has_wildcards, lookup_equal};
 use crate::util::{R, arg, array_val, as_array, has, int, num, opt_bool, opt_int, opt_num, text, text_val};
 use crate::{Arg, Ctx, FnSpec};
@@ -50,17 +50,18 @@ struct Hay<'a> {
     start: usize,
     step: usize,
     len: usize,
-    /// The kept block the entries are a line of ([`Block`]): an exact search asks its index.
-    block: Option<(&'a Block, LineId)>,
+    /// The kept block the entries are in ([`Block`]), the line of it they are on, and where on
+    /// that line the first of them is: an exact search asks the line's index.
+    block: Option<(&'a Block, LineId, usize)>,
 }
 
 impl<'a> Hay<'a> {
     fn column(a: &'a Array, block: Option<&'a Block>, c: usize) -> Hay<'a> {
-        Hay { data: &a.data, start: c, step: a.cols.max(1), len: a.rows, block: block.map(|b| (b, LineId::Column(c))) }
+        Hay { data: &a.data, start: c, step: a.cols.max(1), len: a.rows, block: block.map(|b| (b, LineId::Column(c), 0)) }
     }
 
     fn row(a: &'a Array, block: Option<&'a Block>, r: usize) -> Hay<'a> {
-        Hay { data: &a.data, start: r * a.cols, step: 1, len: a.cols, block: block.map(|b| (b, LineId::Row(r))) }
+        Hay { data: &a.data, start: r * a.cols, step: 1, len: a.cols, block: block.map(|b| (b, LineId::Row(r), 0)) }
     }
 
     /// A 1-D array (a row or a column) from end to end; `None` when it is 2-D.
@@ -69,6 +70,26 @@ impl<'a> Hay<'a> {
             Some(Hay::column(a, block, 0))
         } else if a.rows == 1 {
             Some(Hay::row(a, block, 0))
+        } else {
+            None
+        }
+    }
+
+    /// Column `c` of a table (an array, or the rows of a kept block).
+    fn table_column(t: &'a Table<'_>, c: usize) -> Hay<'a> {
+        Hay { data: t.data(), start: c, step: t.cols.max(1), len: t.rows, block: t.block.map(|b| (b, LineId::Column(c), t.row())) }
+    }
+
+    fn table_row(t: &'a Table<'_>, r: usize) -> Hay<'a> {
+        Hay { data: t.data(), start: r * t.cols, step: 1, len: t.cols, block: t.block.map(|b| (b, LineId::Row(t.row() + r), 0)) }
+    }
+
+    /// A table of one column or one row from end to end; `None` when it is 2-D.
+    fn table_vector(t: &'a Table<'_>) -> Option<Hay<'a>> {
+        if t.cols == 1 {
+            Some(Hay::table_column(t, 0))
+        } else if t.rows == 1 {
+            Some(Hay::table_row(t, 0))
         } else {
             None
         }
@@ -109,10 +130,10 @@ fn find_exact(x: &Value, hay: &Hay, wild: bool, reverse: bool) -> Option<usize> 
     // compares; were it ever not equal, the scan below answers.
     if !wild
         && hay.len >= MIN_LEN
-        && let Some((block, line)) = hay.block
+        && let Some((block, line, first)) = hay.block
     {
-        match block.exact(line).find(x, reverse) {
-            Found::At(p) if hay.get(p).is_some_and(|v| lookup_equal(x, v, false)) => return Some(p),
+        match block.exact(line).find(x, reverse, first, first + hay.len) {
+            Found::At(p) if p >= first && hay.get(p - first).is_some_and(|v| lookup_equal(x, v, false)) => return Some(p - first),
             Found::Nowhere => return None,
             Found::At(_) | Found::Unknown => {}
         }
@@ -206,9 +227,8 @@ fn row(a: &Array, r: usize) -> Vec<Value> {
 
 fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     let x = needle(args, 0)?;
-    let table = as_array(&arg(args, 1)?.value);
-    // xljs: the keys are read in place, with the index of a kept block.
-    let block = arg(args, 1)?.block();
+    // xljs: the keys are read in place, with the index of a kept block (`Table`).
+    let table = Table::of(arg(args, 1)?);
     if let Value::Error(e) = &arg(args, 1)?.value {
         return Err(*e);
     }
@@ -219,7 +239,7 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     }
     let idx = (idx.trunc() as usize).saturating_sub(1);
     let approx = opt_bool(args, 3, true)?;
-    let (keys, len) = if vertical { (Hay::column(&table, block, 0), table.cols) } else { (Hay::row(&table, block, 0), table.rows) };
+    let (keys, len) = if vertical { (Hay::table_column(&table, 0), table.cols) } else { (Hay::table_row(&table, 0), table.rows) };
     if idx >= len {
         return Err(CellError::Ref);
     }
@@ -284,8 +304,8 @@ fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return Err(*e);
     }
     // xljs: read in place (`Hay`).
-    let a = as_array(av);
-    let hay = Hay::vector(&a, arg(args, 1)?.block()).ok_or(CellError::NA)?;
+    let a = Table::of(arg(args, 1)?);
+    let hay = Hay::table_vector(&a).ok_or(CellError::NA)?;
     let hay = &hay;
     let mt = opt_num(args, 2, 1.0)?;
     let pos = if mt == 0.0 {
@@ -426,8 +446,8 @@ fn xmatch(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return Err(*e);
     }
     // xljs: read in place (`Hay`).
-    let la = as_array(lv);
-    let hay = Hay::vector(&la, arg(args, 1)?.block()).ok_or(CellError::Value)?;
+    let la = Table::of(arg(args, 1)?);
+    let hay = Hay::table_vector(&la).ok_or(CellError::Value)?;
     let mm = if has(args, 2) { int(args, 2)? } else { 0 };
     let sm = if has(args, 3) { int(args, 3)? } else { 1 };
     xsearch(&x, &hay, mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
