@@ -52,15 +52,16 @@ impl<'h> Evaluator<'h> {
             "ISFORMULA" | "FORMULATEXT" => {
                 let Some(Ev::R(a)) = args.first().map(|a| self.eval(a)) else { return err(CellError::NA) };
                 let Some(a) = a.first() else { return err(CellError::NA) };
+                // xljs: the formula through `Host::book`.
+                let f = self.host.book().formula_text(a.sheet, a.range.start);
                 let wb = self.host.workbook();
-                let f = wb.sheet(a.sheet).and_then(|s| s.cell(a.range.start)).and_then(|c| c.formula.clone());
                 // A formula formatted Hidden on a protected sheet stays hidden from FORMULATEXT too.
                 let hidden = wb.sheet(a.sheet).is_some_and(|s| s.is_protected() && wb.styles.get(s.style_id(a.range.start)).protection.hidden);
                 if name == "ISFORMULA" {
                     Ev::V(Value::Bool(f.is_some()))
                 } else {
                     match f {
-                        Some(f) if !hidden => Ev::V(Value::text(format!("={}", f.text))),
+                        Some(f) if !hidden => Ev::V(Value::text(format!("={f}"))),
                         _ => err(CellError::NA),
                     }
                 }

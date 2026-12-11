@@ -443,9 +443,10 @@ impl<'h> Evaluator<'h> {
                             let s = wb.sheet(sheet);
                             let hidden =
                                 s.is_some_and(|s| if skip_hidden { s.is_row_hidden(c.row) } else { skip_filtered && s.is_row_filtered(c.row) });
+                            // xljs: the formula through `Host::book`.
                             let nested = skip_nested
-                                && s.and_then(|s| s.cell(c)).and_then(|cell| cell.formula.as_ref()).is_some_and(|f| {
-                                    let u = f.text.to_ascii_uppercase();
+                                && self.host.book().formula_text(sheet, c).is_some_and(|text| {
+                                    let u = text.to_ascii_uppercase();
                                     u.contains("SUBTOTAL(") || u.contains("AGGREGATE(")
                                 });
                             (hidden, nested)

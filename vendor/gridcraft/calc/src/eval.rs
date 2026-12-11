@@ -100,6 +100,11 @@ pub(crate) fn stack_position() -> usize {
 /// What the evaluator needs from its surroundings.
 pub trait Host {
     fn workbook(&self) -> &Workbook;
+    /// xljs: the cells the evaluator reads apart from their values (the formula of a cell, a
+    /// spill area, the used range). The workbook's own unless the host keeps them elsewhere.
+    fn book(&self) -> &dyn crate::Cells {
+        self.workbook()
+    }
     /// The current value of a cell (evaluating it first if it is dirty).
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value;
     fn now_serial(&self) -> f64;
@@ -108,7 +113,8 @@ pub trait Host {
     fn note_volatile(&mut self) {}
     /// The spill range of the dynamic array anchored at `anchor` (`None`: it doesn't spill).
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
-        self.workbook().sheet(sheet)?.spill_ranges.get(&anchor).copied()
+        // xljs: through `book`.
+        self.book().spill_area(sheet, anchor)
     }
     /// Values of a block, row-major. Hosts can override with a sparse fast path.
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
@@ -117,7 +123,8 @@ pub trait Host {
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
-        self.workbook().sheet(sheet).and_then(|s| s.used_range())
+        // xljs: through `book`.
+        self.book().used_range(sheet)
     }
     /// Calls `f` on each stored value of a block, row-major (formula cells evaluated first),
     /// until `f` returns false. `false` when this host can't (callers use `range_values`).
@@ -201,7 +208,8 @@ impl Ctx for FnCtx<'_, '_> {
         if self.ev.active_criteria.contains(&(area.sheet, at)) {
             return Some(false);
         }
-        let expr = self.ev.host.workbook().sheet(area.sheet)?.cell(at)?.formula.as_ref()?.expr_arc()?;
+        // xljs: through `Host::book`.
+        let expr = self.ev.host.book().formula_expr(area.sheet, at)?;
         let shifted = gridcraft_formula::adjust::shift_relative((*expr).clone(), record as i64 - 1, 0);
         let env = (0..db.cols)
             .filter_map(|c| match db.get(0, c) {
