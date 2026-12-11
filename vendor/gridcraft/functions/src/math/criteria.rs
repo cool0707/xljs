@@ -21,13 +21,25 @@ fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize) -> R<Ve
         }
         let scalar = crit.value.scalar();
         let c = if single_pair { Criterion::parse_arg(&scalar)? } else { Criterion::parse_arg_truncated(&scalar) };
-        for (m, v) in mask.iter_mut().zip(r.iter()) {
-            if *m && !c.matches(v) {
-                *m = false;
+        // xljs: through `keep_matching`.
+        keep_matching(range, &r, &c, &mut mask);
+    }
+    Ok(mask)
+}
+
+/// Clears `mask` where the value of `range` (whose array is `values`) does not meet `c`.
+// xljs: a range the engine keeps for the calculation is tested in its typed form.
+fn keep_matching(range: &Arg, values: &Array, c: &Criterion, mask: &mut [bool]) {
+    match range.block() {
+        Some(block) if values.data.len() >= crate::block::MIN_LEN => block.typed().keep_matching(c, mask),
+        _ => {
+            for (m, v) in mask.iter_mut().zip(values.iter()) {
+                if *m && !c.matches(v) {
+                    *m = false;
+                }
             }
         }
     }
-    Ok(mask)
 }
 
 /// Numbers in `target` where `mask` is set (errors at matched positions propagate).
@@ -84,7 +96,10 @@ pub(super) fn minifs(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 pub(super) fn countif(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let range = as_array(&crate::util::arg(a, 0)?.value);
     let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
-    num_val(range.iter().filter(|v| c.matches(v)).count() as f64)
+    // xljs: through `keep_matching`.
+    let mut mask = vec![true; range.data.len()];
+    keep_matching(crate::util::arg(a, 0)?, &range, &c, &mut mask);
+    num_val(mask.iter().filter(|m| **m).count() as f64)
 }
 
 /// SUMIF / AVERAGEIF: matched numbers from the sum range, read at the criteria range's positions.
@@ -95,10 +110,13 @@ fn if_numbers(a: &[Arg]) -> R<Vec<f64>> {
     let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
     let sum_range = if has(a, 2) { Some(as_array(&crate::util::arg(a, 2)?.value)) } else { None };
     let mut out = Vec::new();
+    // xljs: the cells that meet the criterion through `keep_matching`.
+    let mut mask = vec![true; range.data.len()];
+    keep_matching(crate::util::arg(a, 0)?, &range, &c, &mut mask);
     for r in 0..range.rows {
         for col in 0..range.cols {
             let Some(v) = range.get(r, col) else { continue };
-            if !c.matches(v) {
+            if !mask.get(r * range.cols + col).copied().unwrap_or(false) {
                 continue;
             }
             let target = match &sum_range {

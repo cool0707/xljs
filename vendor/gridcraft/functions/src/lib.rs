@@ -62,6 +62,8 @@ macro_rules! f {
     };
 }
 
+// xljs: a block of cells many formulas read, with its index and typed form.
+pub(crate) mod block;
 pub(crate) mod criteria;
 pub(crate) mod database;
 pub(crate) mod date;
@@ -78,6 +80,7 @@ pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
 
+pub use block::Block;
 pub use ets::Timeline;
 // xljs: whether the byte functions (LENB…) count as a double-byte Excel does.
 pub use text::{phonetic_form, set_dbcs};
@@ -92,16 +95,28 @@ pub struct Arg {
     /// A written argument whose value came out blank (a lookup of an empty cell): given, not
     /// omitted, although its value is `Value::Empty`.
     pub blank_value: bool,
+    /// xljs: the block `value` is the array of, when the engine keeps the range's values for the
+    /// calculation (see [`Block`]).
+    pub block: Option<std::sync::Arc<Block>>,
 }
 
 impl Arg {
     /// A literal (non-reference) argument.
     pub fn val(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: false, blank_value: false }
+        Arg { value: value.into(), from_ref: false, blank_value: false, block: None }
     }
     /// An argument that came from a cell or range reference.
     pub fn reference(value: impl Into<Value>) -> Arg {
-        Arg { value: value.into(), from_ref: true, blank_value: false }
+        Arg { value: value.into(), from_ref: true, blank_value: false, block: None }
+    }
+    /// xljs: an argument that is a range whose values the engine keeps.
+    pub fn kept(block: std::sync::Arc<Block>) -> Arg {
+        Arg { value: Value::Array(std::sync::Arc::clone(block.array())), from_ref: true, blank_value: false, block: Some(block) }
+    }
+    /// xljs: the block of the argument, while `value` is still its array.
+    pub(crate) fn block(&self) -> Option<&Block> {
+        let block = self.block.as_deref()?;
+        matches!(&self.value, Value::Array(a) if std::sync::Arc::ptr_eq(a, block.array())).then_some(block)
     }
 }
 

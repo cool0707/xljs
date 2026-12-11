@@ -128,6 +128,13 @@ pub trait Host {
         // xljs: through `book`.
         self.book().used_range(sheet)
     }
+    /// xljs: the values of a block the host keeps for the calculation, because formulas read the
+    /// range again and again ([`gridcraft_functions::Block`]: the array `range_values` would
+    /// build, shared, with the indexes the functions make of it). `None`: not kept (callers use
+    /// `range_values`).
+    fn block(&mut self, _sheet: usize, _range: RangeRef) -> Option<Arc<gridcraft_functions::Block>> {
+        None
+    }
     /// Calls `f` on each stored value of a block, row-major (formula cells evaluated first),
     /// until `f` returns false. `false` when this host can't (callers use `range_values`).
     fn visit_range(&mut self, _sheet: usize, _range: RangeRef, _f: &mut dyn FnMut(&Value) -> bool) -> bool {
@@ -345,21 +352,30 @@ impl<'h> Evaluator<'h> {
     }
 
     pub fn area_value(&mut self, a: &Area) -> Value {
+        self.area_read(a).0
+    }
+
+    /// xljs: the value of an area, with the block the host keeps for it ([`Host::block`]): a
+    /// function given both finds its keys and tests its criteria without going through the array.
+    pub(crate) fn area_read(&mut self, a: &Area) -> (Value, Option<Arc<gridcraft_functions::Block>>) {
         if a.range.is_single() {
-            return self.host.cell_value(a.sheet, a.range.start);
+            return (self.host.cell_value(a.sheet, a.range.start), None);
         }
         // A reference keeps its size, so the array has its shape and its blanks count
         // (`=A1:A10`, `SUMPRODUCT(--(A1:A10=""))`).
         let range = self.read_range(a);
         let (h, w) = (range.height() as usize, range.width() as usize);
         if (h as u64) * (w as u64) > MAX_CELLS {
-            return Value::Error(CellError::Num);
+            return (Value::Error(CellError::Num), None);
         }
         if !self.spend((h as u64) * (w as u64)) {
-            return Value::Error(CellError::Calc);
+            return (Value::Error(CellError::Calc), None);
+        }
+        if let Some(block) = self.host.block(a.sheet, range) {
+            return (Value::Array(Arc::clone(block.array())), Some(block));
         }
         let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        (Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)), None)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's

@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 
 use gridcraft_core::{Array, CellError, Value, col_to_letters, compare};
 
+use crate::block::{Block, Found, LineId, MIN_LEN};
 use crate::criteria::{has_wildcards, lookup_equal};
 use crate::util::{R, arg, array_val, as_array, has, int, num, opt_bool, opt_int, opt_num, text, text_val};
 use crate::{Arg, Ctx, FnSpec};
@@ -40,9 +41,82 @@ fn same_type(a: &Value, b: &Value) -> bool {
     matches!((a, b), (Value::Number(_), Value::Number(_)) | (Value::Text(_), Value::Text(_)) | (Value::Bool(_), Value::Bool(_)))
 }
 
+// xljs: the entries a lookup searches (a column or a row of an array, or all of a vector), read
+// where they are. The searches took a `&[Value]`, for which the key column of a table was copied
+// at every call.
+#[derive(Clone, Copy)]
+struct Hay<'a> {
+    data: &'a [Value],
+    start: usize,
+    step: usize,
+    len: usize,
+    /// The kept block the entries are a line of ([`Block`]): an exact search asks its index.
+    block: Option<(&'a Block, LineId)>,
+}
+
+impl<'a> Hay<'a> {
+    fn column(a: &'a Array, block: Option<&'a Block>, c: usize) -> Hay<'a> {
+        Hay { data: &a.data, start: c, step: a.cols.max(1), len: a.rows, block: block.map(|b| (b, LineId::Column(c))) }
+    }
+
+    fn row(a: &'a Array, block: Option<&'a Block>, r: usize) -> Hay<'a> {
+        Hay { data: &a.data, start: r * a.cols, step: 1, len: a.cols, block: block.map(|b| (b, LineId::Row(r))) }
+    }
+
+    /// A 1-D array (a row or a column) from end to end; `None` when it is 2-D.
+    fn vector(a: &'a Array, block: Option<&'a Block>) -> Option<Hay<'a>> {
+        if a.cols == 1 {
+            Some(Hay::column(a, block, 0))
+        } else if a.rows == 1 {
+            Some(Hay::row(a, block, 0))
+        } else {
+            None
+        }
+    }
+
+    fn get(&self, i: usize) -> Option<&'a Value> {
+        if i < self.len { self.data.get(self.start + i * self.step) } else { None }
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &'a Value> + ExactSizeIterator + use<'a> {
+        self.data.iter().skip(self.start).step_by(self.step).take(self.len)
+    }
+
+    /// `slice::partition_point` over the entries.
+    fn partition_point(&self, mut before: impl FnMut(&Value) -> bool) -> usize {
+        if self.step == 1
+            && let Some(entries) = self.data.get(self.start..self.start + self.len)
+        {
+            return entries.partition_point(before);
+        }
+        let (mut lo, mut hi) = (0, self.len);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.get(mid).is_some_and(&mut before) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+}
+
 /// Exact search (first match, or last when `reverse`). Text needles match wildcards when `wild`.
-fn find_exact(x: &Value, hay: &[Value], wild: bool, reverse: bool) -> Option<usize> {
+fn find_exact(x: &Value, hay: &Hay, wild: bool, reverse: bool) -> Option<usize> {
     let wild = wild && matches!(x, Value::Text(t) if has_wildcards(t));
+    // xljs: a kept block knows where its keys are. The entry it names is compared as the scan
+    // compares; were it ever not equal, the scan below answers.
+    if !wild
+        && hay.len >= MIN_LEN
+        && let Some((block, line)) = hay.block
+    {
+        match block.exact(line).find(x, reverse) {
+            Found::At(p) if hay.get(p).is_some_and(|v| lookup_equal(x, v, false)) => return Some(p),
+            Found::Nowhere => return None,
+            Found::At(_) | Found::Unknown => {}
+        }
+    }
     if reverse { hay.iter().rposition(|v| lookup_equal(x, v, wild)) } else { hay.iter().position(|v| lookup_equal(x, v, wild)) }
 }
 
@@ -61,8 +135,8 @@ fn find_exact(x: &Value, hay: &[Value], wild: bool, reverse: bool) -> Option<usi
 /// `HLOOKUP("STRING", {"INTEGRAL","DOUBLE","BLANK","STRING","REF","AREA (rows)",<blank>}, …)`
 /// finds "STRING" and `LOOKUP("DOUBLE", {"DOUBLE","BLANK","STRING","REF","AREA (rows)"}, …)`
 /// finds "DOUBLE". Work is linear in the vector length at worst.
-fn bsearch_last(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
-    let mut hi = hay.len().checked_sub(1)?;
+fn bsearch_last(x: &Value, hay: &Hay, desc: bool) -> Option<usize> {
+    let mut hi = hay.len.checked_sub(1)?;
     let mut lo = 0usize;
     let mut best = None;
     while lo <= hi {
@@ -108,20 +182,15 @@ fn binary_order(v: &Value, x: &Value, desc: bool) -> Ordering {
 
 /// Binary search for the first entry not ordered before the needle (`>= x` ascending, `<= x`
 /// descending).
-fn bsearch_first(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
+fn bsearch_first(x: &Value, hay: &Hay, desc: bool) -> Option<usize> {
     let p = hay.partition_point(|v| binary_order(v, x, desc) == Ordering::Less);
-    (p < hay.len()).then_some(p)
+    (p < hay.len).then_some(p)
 }
 
 /// Binary search for the last entry not ordered after the needle (`<= x` ascending, `>= x`
 /// descending).
-fn bsearch_upto(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
+fn bsearch_upto(x: &Value, hay: &Hay, desc: bool) -> Option<usize> {
     hay.partition_point(|v| binary_order(v, x, desc) != Ordering::Greater).checked_sub(1)
-}
-
-/// A 1-D view of an array (row or column), `None` when it is 2-D.
-fn vector(a: &Array) -> Option<Vec<Value>> {
-    if a.rows == 1 || a.cols == 1 { Some(a.data.clone()) } else { None }
 }
 
 fn column(a: &Array, c: usize) -> Vec<Value> {
@@ -138,6 +207,8 @@ fn row(a: &Array, r: usize) -> Vec<Value> {
 fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     let x = needle(args, 0)?;
     let table = as_array(&arg(args, 1)?.value);
+    // xljs: the keys are read in place, with the index of a kept block.
+    let block = arg(args, 1)?.block();
     if let Value::Error(e) = &arg(args, 1)?.value {
         return Err(*e);
     }
@@ -148,7 +219,7 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     }
     let idx = (idx.trunc() as usize).saturating_sub(1);
     let approx = opt_bool(args, 3, true)?;
-    let (keys, len) = if vertical { (column(&table, 0), table.cols) } else { (row(&table, 0), table.rows) };
+    let (keys, len) = if vertical { (Hay::column(&table, block, 0), table.cols) } else { (Hay::row(&table, block, 0), table.rows) };
     if idx >= len {
         return Err(CellError::Ref);
     }
@@ -176,7 +247,8 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let la = as_array(lv);
     if args.len() >= 3 {
-        let keys = if la.rows == 1 || la.cols == 1 { la.data.clone() } else { column(&la, 0) };
+        // xljs: read in place (`Hay`), here and below.
+        let keys = Hay::vector(&la, None).unwrap_or_else(|| Hay::column(&la, None, 0));
         let pos = bsearch_last(&x, &keys, false).ok_or(CellError::NA)?;
         let rv = &arg(args, 2)?.value;
         if let Value::Error(e) = rv {
@@ -185,7 +257,7 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         let ra = as_array(rv);
         let v = if ra.rows == 1 || ra.cols == 1 {
             ra.data.get(pos).cloned()
-        } else if ra.rows >= keys.len() {
+        } else if ra.rows >= keys.len {
             ra.get(pos, 0).cloned()
         } else {
             None
@@ -195,11 +267,11 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     // Array form: search the first row of a wide array, else the first column; return the
     // matching entry from the last row / column.
     if la.cols > la.rows {
-        let keys = row(&la, 0);
+        let keys = Hay::row(&la, None, 0);
         let pos = bsearch_last(&x, &keys, false).ok_or(CellError::NA)?;
         Ok(la.get(la.rows - 1, pos).cloned().unwrap_or(Value::Empty))
     } else {
-        let keys = column(&la, 0);
+        let keys = Hay::column(&la, None, 0);
         let pos = bsearch_last(&x, &keys, false).ok_or(CellError::NA)?;
         Ok(la.get(pos, la.cols - 1).cloned().unwrap_or(Value::Empty))
     }
@@ -211,14 +283,17 @@ fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     if let Value::Error(e) = av {
         return Err(*e);
     }
-    let hay = vector(&as_array(av)).ok_or(CellError::NA)?;
+    // xljs: read in place (`Hay`).
+    let a = as_array(av);
+    let hay = Hay::vector(&a, arg(args, 1)?.block()).ok_or(CellError::NA)?;
+    let hay = &hay;
     let mt = opt_num(args, 2, 1.0)?;
     let pos = if mt == 0.0 {
-        find_exact(&x, &hay, true, false)
+        find_exact(&x, hay, true, false)
     } else if mt > 0.0 {
-        bsearch_last(&x, &hay, false)
+        bsearch_last(&x, hay, false)
     } else {
-        bsearch_last(&x, &hay, true)
+        bsearch_last(&x, hay, true)
     };
     pos.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
 }
@@ -227,7 +302,7 @@ fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 // XLOOKUP / XMATCH
 
 /// Core XMATCH search: 0-based position in `hay`.
-fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Option<usize>> {
+fn xsearch(x: &Value, hay: &Hay, match_mode: i64, search_mode: i64) -> R<Option<usize>> {
     if !matches!(match_mode, -1..=2) || !matches!(search_mode, -2 | -1 | 1 | 2) {
         return Err(CellError::Value);
     }
@@ -265,7 +340,7 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
         return Ok(None);
     }
     // Best candidate: the largest value below (mode -1) or smallest above (mode 1).
-    let order: Box<dyn Iterator<Item = usize>> = if reverse { Box::new((0..hay.len()).rev()) } else { Box::new(0..hay.len()) };
+    let order: Box<dyn Iterator<Item = usize>> = if reverse { Box::new((0..hay.len).rev()) } else { Box::new(0..hay.len) };
     let mut best: Option<usize> = None;
     for i in order {
         let Some(v) = hay.get(i) else { continue };
@@ -291,7 +366,7 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
     Ok(best)
 }
 
-fn bsearch_exact(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
+fn bsearch_exact(x: &Value, hay: &Hay, desc: bool) -> Option<usize> {
     let p = bsearch_first(x, hay, desc)?;
     let v = hay.get(p)?;
     if binary_order(v, x, desc) == Ordering::Equal { Some(p) } else { None }
@@ -309,7 +384,8 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let la = as_array(lv);
     let ra = as_array(rv);
-    let hay = vector(&la).ok_or(CellError::Value)?;
+    // xljs: read in place (`Hay`).
+    let hay = Hay::vector(&la, arg(args, 1)?.block()).ok_or(CellError::Value)?;
     // Orientation: a column lookup returns rows of the return array; a row lookup returns columns.
     let vertical = if la.rows == 1 && la.cols == 1 { ra.rows == 1 || ra.cols != 1 } else { la.cols == 1 };
     if vertical && ra.rows != la.rows || !vertical && ra.cols != la.cols {
@@ -349,7 +425,9 @@ fn xmatch(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     if let Value::Error(e) = lv {
         return Err(*e);
     }
-    let hay = vector(&as_array(lv)).ok_or(CellError::Value)?;
+    // xljs: read in place (`Hay`).
+    let la = as_array(lv);
+    let hay = Hay::vector(&la, arg(args, 1)?.block()).ok_or(CellError::Value)?;
     let mm = if has(args, 2) { int(args, 2)? } else { 0 };
     let sm = if has(args, 3) { int(args, 3)? } else { 1 };
     xsearch(&x, &hay, mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)

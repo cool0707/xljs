@@ -345,6 +345,8 @@ impl<'h> Evaluator<'h> {
                 }
             }
             let from_ref = matches!(ev, Ev::R(_));
+            // xljs: the block the host keeps for a range, for the function to use.
+            let mut block = None;
             let value = match ev {
                 Ev::R(areas) if areas.len() > 1 => {
                     // Multi-area references (unions): flatten into one row for aggregates.
@@ -357,11 +359,19 @@ impl<'h> Evaluator<'h> {
                     }
                     Value::from(Array::row(vals))
                 }
+                Ev::R(areas) => match areas.as_slice() {
+                    [area] => {
+                        let (value, kept) = self.area_read(area);
+                        block = kept;
+                        value
+                    }
+                    _ => Value::Error(CellError::Value),
+                },
                 ev => self.deref(ev),
             };
             // Only an argument left out (`f(a,,b)`) is omitted; one that computes a blank is given.
             let blank_value = !from_ref && value == Value::Empty && lambda_at != Some(i) && !matches!(a, Expr::Missing);
-            evaluated.push(Arg { value, from_ref, blank_value });
+            evaluated.push(Arg { value, from_ref, blank_value, block });
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
@@ -446,7 +456,7 @@ impl<'h> Evaluator<'h> {
         let (Some(sum), Some(count)) = (gridcraft_functions::lookup("SUM"), gridcraft_functions::lookup("COUNT")) else {
             return Err(err(CellError::Name));
         };
-        let args = [Arg { value, from_ref, blank_value: false }];
+        let args = [Arg { value, from_ref, blank_value: false, block: None }];
         if kind != Agg::Count {
             match gridcraft_functions::call(sum, &args, &mut FnCtx { ev: self, criteria: None, lambda: None }) {
                 Value::Number(n) => acc.sum += n,

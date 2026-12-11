@@ -30,6 +30,8 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
     batch > INDEX_SPILLS_FROM && areas.len() > 0 && indexing_pays(areas, on_sheet)
 }
 
+// xljs: the arrays of the ranges a pass reads more than once.
+pub(crate) mod blocks;
 mod graph;
 mod pass_host;
 
