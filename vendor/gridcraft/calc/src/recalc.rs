@@ -16,6 +16,7 @@ use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
+use crate::cells::Cells;
 use crate::eval::{Evaluator, Host, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
@@ -200,30 +201,36 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.rebuild_in(wb);
+    }
+
+    /// xljs: [`Calc::rebuild`] for any holder of the cells.
+    pub fn rebuild_in<B: Cells>(&mut self, book: &B) {
         self.graph = Graph::default();
         let mut circ = Vec::new();
         self.spill_errors.clear();
-        for (si, sheet) in wb.sheets.iter().enumerate() {
-            for (c, cell) in sheet.cells.iter() {
-                if cell.value == Value::Error(CellError::Spill) {
+        for si in 0..book.sheet_count() {
+            book.walk_sheet(si, &mut |c, cell| {
+                if *cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
-                if let Some(f) = &cell.formula
-                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents(wb, si, e))
+                if let Some(f) = cell.formula
+                    && let Some((areas, dynamic)) = f.expr().map(|e| precedents(book, si, &e))
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
-                    if cell.value == Value::Error(CellError::Circ) {
+                    if *cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
                     }
-                } else if cell.py.is_some() {
+                } else if cell.python {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
                     self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
                 }
-            }
+                true
+            });
         }
         self.graph.settle();
-        self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+        self.circular = if book.calc_settings().iterative { Vec::new() } else { self.loops_among(&circ) };
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -270,30 +277,30 @@ impl Calc {
 
     /// The cells of `sheet` in `rows` x `cols` (inclusive, `cols` a lower and an upper column) that
     /// show `#SPILL!`, in row-major order.
-    fn spill_errors_in(&self, wb: &Workbook, sheet: usize, rows: (u32, u32), cols: (u32, u32)) -> Vec<CellRef> {
-        let Some(sh) = wb.sheet(sheet) else { return Vec::new() };
-        self.spill_errors.range(sheet, rows, cols).filter(|c| sh.cells.get(*c).is_some_and(|x| x.value == Value::Error(CellError::Spill))).collect()
+    fn spill_errors_in<B: Cells>(&self, book: &B, sheet: usize, rows: (u32, u32), cols: (u32, u32)) -> Vec<CellRef> {
+        // xljs: through `Cells`.
+        self.spill_errors.range(sheet, rows, cols).filter(|c| shows_spill_error(book, sheet, *c)).collect()
     }
 
     /// The formulas showing `#SPILL!` on `sheet` at or above and to the left of `end`: what a
     /// cell emptied or a spill area freed there may unblock.
-    fn unblock_candidates(&self, wb: &Workbook, sheet: usize, end: CellRef) -> Vec<Key> {
+    fn unblock_candidates<B: Cells>(&self, wb: &B, sheet: usize, end: CellRef) -> Vec<Key> {
         let cells = self.spill_errors_in(wb, sheet, (0, end.row), (0, end.col));
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
     }
 
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
-        self.rebuild(wb);
+        self.recalc_all_in(wb);
+    }
+
+    /// xljs: [`Calc::recalc_all`] for any holder of the cells.
+    pub fn recalc_all_in<B: Cells>(&mut self, wb: &mut B) {
+        self.rebuild_in(wb);
         // Spills are laid out again from the formulas where they are now (a structural edit moves
         // or deletes the formulas, not the values they spilled).
-        for i in 0..wb.sheets.len() {
-            if wb.sheet(i).is_some_and(|s| !s.spill_ranges.is_empty() || !s.spill.is_empty())
-                && let Some(sh) = wb.sheet_mut(i)
-            {
-                sh.spill.clear();
-                sh.spill_ranges.clear();
-            }
+        for i in 0..wb.sheet_count() {
+            wb.clear_spills(i);
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.run(wb, all, true);
@@ -301,19 +308,26 @@ impl Calc {
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
+        self.cells_changed_in(wb, changed);
+    }
+
+    /// xljs: [`Calc::cells_changed`] for any holder of the cells.
+    pub fn cells_changed_in<B: Cells>(&mut self, wb: &mut B, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
         for &k in changed {
-            if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
+            // xljs: what the cell holds now, in one visit.
+            let (spill_error, expr, formula, python) = crate::cells::with_cell(wb, k.0, k.1, |cell| {
+                (*cell.value == Value::Error(CellError::Spill), cell.formula.and_then(|f| f.expr()), cell.formula.is_some(), cell.python)
+            })
+            .unwrap_or_default();
+            if spill_error {
                 self.spill_errors.insert(k);
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent =
-                wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.with_expr(|e| precedents(wb, k.0, e)));
-            let py = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref());
-            let python = py.is_some();
+            let precedent = expr.map(|e| precedents(&*wb, k.0, &e));
             // A Python cell whose result (if any) is not an array spills nothing.
-            let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
+            let spills = python && wb.python_result(k.0, k.1).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
                 Some((areas, dynamic)) => {
                     self.graph.insert(k, Node { areas, dynamic });
@@ -324,30 +338,19 @@ impl Calc {
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
                     // replaced by a constant.
-                    if !spills
-                        && let Some(sh) = wb.sheet_mut(k.0)
-                        && let Some(r) = sh.spill_ranges.remove(&k.1)
-                    {
-                        sh.clear_spill(r);
+                    if !spills && let Some(r) = wb.remove_spill(k.0, k.1) {
                         cleared.push((k.0, r));
                     }
                 }
                 None => {
                     self.graph.remove(k);
                     // A formula replaced by a constant (or cleared) takes its spilled values with it.
-                    if let Some(sh) = wb.sheet_mut(k.0)
-                        && let Some(r) = sh.spill_ranges.remove(&k.1)
-                    {
-                        for c in r.iter() {
-                            sh.spill.remove(&c);
-                        }
+                    if let Some(r) = wb.remove_spill(k.0, k.1) {
                         cleared.push((k.0, r));
                     }
                     // A formula that doesn't parse evaluates to #NAME?.
-                    if let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
-                        && cell.formula.is_some()
-                    {
-                        cell.value = Value::Error(CellError::Name);
+                    if formula {
+                        wb.set_value(k.0, k.1, Value::Error(CellError::Name));
                         self.spill_errors.remove(&k);
                     }
                 }
@@ -358,7 +361,7 @@ impl Calc {
         if let Some(log) = &mut self.changes {
             log.extend(cleared.iter().copied());
         }
-        if wb.calc.mode == CalcMode::Manual {
+        if wb.calc_settings().mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
             self.run(wb, own, false);
@@ -378,32 +381,42 @@ impl Calc {
         }
         let mut at = Vec::new();
         for &k in changed {
-            if let Some(sh) = wb.sheet(k.0) {
+            if k.0 < wb.sheet_count() {
                 let indexed = *strategy.entry(k.0).or_insert_with(|| {
-                    let indexed = index_spills(changed.len(), per_sheet[&k.0], sh.spill_ranges.values());
+                    // xljs: the spill areas through `Cells`, listed only for a paste.
+                    if changed.len() <= INDEX_SPILLS_FROM {
+                        return false;
+                    }
+                    let mut all: Vec<(CellRef, RangeRef)> = Vec::new();
+                    wb.walk_spill_areas(k.0, &mut |anchor, r| {
+                        all.push((anchor, r));
+                        true
+                    });
+                    let indexed = index_spills(changed.len(), per_sheet[&k.0], all.iter().map(|(_, r)| r));
                     if indexed {
-                        for (anchor, r) in &sh.spill_ranges {
+                        for (anchor, r) in &all {
                             areas.insert_rect((k.0, *anchor), *r, false);
                         }
                     }
                     indexed
                 });
                 if indexed {
-                    // Anchor order, as walking `spill_ranges` gives.
+                    // Anchor order, as walking the spill areas gives.
                     areas.meeting(k.0, RangeRef::new(k.1, k.1), &mut at);
                     seeds.extend(at.iter().filter(|a| **a != k.1).map(|a| (k.0, *a)));
                 } else {
-                    for (anchor, r) in &sh.spill_ranges {
-                        if *anchor != k.1 && r.contains(k.1) {
-                            seeds.push((k.0, *anchor));
+                    wb.walk_spill_areas(k.0, &mut |anchor, r| {
+                        if anchor != k.1 && r.contains(k.1) {
+                            seeds.push((k.0, anchor));
                         }
-                    }
+                        true
+                    });
                 }
                 if !self.spill_errors.is_empty() {
                     let (r0, c0) = (k.1.row.saturating_sub(64), k.1.col.saturating_sub(64));
                     seeds.extend(self.spill_errors_in(wb, k.0, (r0, k.1.row), (c0, k.1.col)).into_iter().filter(|c| *c != k.1).map(|c| (k.0, c)));
                 }
-                if !sh.cells.has(k.1) {
+                if !wb.has_content(k.0, k.1) {
                     match emptied.iter_mut().find(|x| x.0 == k.0) {
                         Some(x) => x.1 = CellRef::new(x.1.row.max(k.1.row), x.1.col.max(k.1.col)),
                         None => emptied.push(k),
@@ -419,8 +432,8 @@ impl Calc {
         // cell listed the formulas reading the area once per cell.
         let mut areas: Vec<(usize, RangeRef)> = cleared;
         for &k in changed {
-            if let Some(r) = wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)) {
-                areas.push((k.0, *r));
+            if let Some(r) = wb.spill_area(k.0, k.1) {
+                areas.push((k.0, r));
             }
         }
         let t0 = prof_now();
@@ -435,7 +448,7 @@ impl Calc {
 
     /// The formulas to recalculate after `seeds` and every cell of `areas` changed: the seeds
     /// that are formulas, and everything that reads them, directly or through other formulas.
-    fn dirty_closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
+    fn dirty_closure<B: Cells>(&self, wb: &B, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
         let mut seen: HashSet<Key> = HashSet::default();
         let mut queue: VecDeque<Key> = VecDeque::new();
         // Each range-index entry is listed once in the whole walk: many changed cells under one
@@ -456,13 +469,13 @@ impl Calc {
             }
         }
         for &(si, r) in areas {
-            if let Some(sh) = wb.sheet(si) {
-                for (c, _) in sh.cells.iter_range(r) {
-                    if self.graph.nodes.contains_key(&(si, c)) && seen.insert((si, c)) {
-                        queue.push_back((si, c));
-                    }
+            // xljs: the stored cells of the area through `Cells`.
+            wb.walk(si, r, &mut |c, _| {
+                if self.graph.nodes.contains_key(&(si, c)) && seen.insert((si, c)) {
+                    queue.push_back((si, c));
                 }
-            }
+                true
+            });
             deps.clear();
             self.graph.dependents_of_range(si, r, &mut deps);
             for d in deps.drain(..) {
@@ -489,7 +502,7 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
+    fn run<B: Cells>(&mut self, wb: &mut B, mut dirty: Vec<Key>, full: bool) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         for _round in 0..8 {
@@ -499,26 +512,29 @@ impl Calc {
             // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
             dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
             let mut exprs: HashMap<Key, std::sync::Arc<Expr>> = HashMap::with_capacity_and_hasher(dirty.len(), Default::default());
+            // xljs: the formulas and the Python results through `Cells`.
+            let mut python: HashMap<Key, Value> = HashMap::default();
             for k in &dirty {
-                if let Some(e) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr_arc()) {
+                let (expr, py) = crate::cells::with_cell(&*wb, k.0, k.1, |cell| (cell.formula.and_then(|f| f.expr()), cell.python)).unwrap_or_default();
+                if let Some(e) = expr {
                     exprs.insert(*k, e);
                 }
+                if py && let Some(v) = wb.python_result(k.0, k.1) {
+                    python.insert(*k, v);
+                }
             }
-            let python: HashMap<Key, Value> = dirty
-                .iter()
-                .filter_map(|k| wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v)))
-                .collect();
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
-                host.iterate = wb.calc.iterative;
+                let mut host = PassHost::new(&*wb, &exprs, &mut rng, now).with_python(python).with_user(self.user_functions.clone());
+                let calc = wb.calc_settings();
+                host.iterate = calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);
                 }
                 if host.iterate && !host.members.is_empty() {
-                    let passes = host.iterate_loops(&dirty, wb.calc.max_iterations, wb.calc.max_change);
+                    let passes = host.iterate_loops(&dirty, calc.max_iterations, calc.max_change);
                     if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
@@ -559,16 +575,17 @@ impl Calc {
         }
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
         // Iterative calculation reports none.
-        if wb.calc.iterative {
+        if wb.calc_settings().iterative {
             self.circular.clear();
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }
     }
 
-    fn write_back(
+    // xljs: the results and the spills are written through `Cells`.
+    fn write_back<B: Cells>(
         &mut self,
-        wb: &mut Workbook,
+        wb: &mut B,
         dirty: &[Key],
         results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
@@ -576,49 +593,44 @@ impl Calc {
         let mut spill_changes = Vec::new();
         let mut freed = Vec::new();
         for (key, value) in results {
-            let Some(sheet) = wb.sheet_mut(key.0) else { continue };
-            if let Some(cell) = sheet.cells.get_mut(key.1) {
-                if value == Value::Error(CellError::Spill) {
+            let spill_error = value == Value::Error(CellError::Spill);
+            if let Some(changed) = wb.set_value(key.0, key.1, value) {
+                if spill_error {
                     self.spill_errors.insert(key);
                 } else {
                     self.spill_errors.remove(&key);
                 }
-                if cell.value != value {
-                    cell.value = value;
-                    // xljs: see `changes`.
-                    if let Some(log) = &mut self.changes {
-                        log.push((key.0, RangeRef::new(key.1, key.1)));
-                    }
+                // xljs: see `changes`.
+                if changed && let Some(log) = &mut self.changes {
+                    log.push((key.0, RangeRef::new(key.1, key.1)));
                 }
             }
         }
         for key in dirty {
             let new = spills.get(key);
-            let Some(sheet) = wb.sheet_mut(key.0) else { continue };
-            let old = sheet.spill_ranges.get(&key.1).copied();
+            if key.0 >= wb.sheet_count() {
+                continue;
+            }
+            let old = wb.spill_area(key.0, key.1);
             if old.is_none() && new.is_none() {
                 continue;
             }
             // An unchanged spill does not alter any values its dependents read.
             if let (Some(range), Some(array)) = (old, new)
-                && spills_as_before(sheet, key.1, range, array)
+                && spills_as_before(&*wb, key.0, key.1, range, array)
             {
                 continue;
             }
-            if let Some(range) = old {
-                for cell in range.iter() {
-                    sheet.spill.remove(&cell);
-                }
-                sheet.spill_ranges.remove(&key.1);
+            if old.is_some() {
+                wb.remove_spill(key.0, key.1);
             }
             let mut changed_range = old;
             if let Some(array) = new {
                 let end = CellRef::new(key.1.row.saturating_add(array.rows as u32 - 1), key.1.col.saturating_add(array.cols as u32 - 1));
                 let range = RangeRef::new(key.1, end);
-                let blocked = spill_is_blocked(sheet, key.1, range, end);
+                let blocked = spill_is_blocked(&*wb, key.0, key.1, range, end);
                 if blocked {
-                    if let Some(cell) = sheet.cells.get_mut(key.1) {
-                        cell.value = Value::Error(CellError::Spill);
+                    if wb.set_value(key.0, key.1, Value::Error(CellError::Spill)).is_some() {
                         self.spill_errors.insert(*key);
                     }
                     // xljs: see `changes`.
@@ -629,7 +641,7 @@ impl Calc {
                     self.graph.dependents_of_range(key.0, range, &mut blocked_dependents);
                     spill_changes.extend(blocked_dependents.into_iter().filter(|dependent| dependent != key));
                 } else {
-                    fill_spill(sheet, key.1, range, array);
+                    wb.set_spill(key.0, key.1, range, array);
                     changed_range = Some(changed_range.map_or(range, |previous| previous.union(&range)));
                 }
             }
@@ -640,7 +652,7 @@ impl Calc {
                 }
                 let mut dependents = Vec::new();
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
-                let freed_old_range = match (old, sheet.spill_ranges.get(&key.1)) {
+                let freed_old_range = match (old, wb.spill_area(key.0, key.1)) {
                     (Some(previous), Some(current)) => !(current.contains(previous.start) && current.contains(previous.end)),
                     (_, None) => true,
                     (None, Some(_)) => false,
@@ -648,7 +660,7 @@ impl Calc {
                 spill_changes.extend(dependents.into_iter().filter(|dependent| dependent != key || freed_old_range));
             }
             if let Some(previous) = old
-                && !sheet.spill_ranges.get(&key.1).is_some_and(|current| current.contains(previous.start) && current.contains(previous.end))
+                && !wb.spill_area(key.0, key.1).is_some_and(|current| current.contains(previous.start) && current.contains(previous.end))
             {
                 freed.push((key.0, previous));
             }
@@ -660,21 +672,36 @@ impl Calc {
     }
 }
 
-fn spill_is_blocked(sheet: &gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, end: CellRef) -> bool {
-    end.row >= gridcraft_core::MAX_ROWS
-        || end.col >= gridcraft_core::MAX_COLS
-        || range.iter().any(|cell| cell != anchor && (sheet.cells.has(cell) || sheet.spill.contains_key(&cell)))
-        || sheet.merges.iter().any(|merge| merge.intersects(&range))
-        || sheet.tables.iter().any(|table| table.range.contains(anchor))
+/// xljs: whether the cell stored at `c` shows `#SPILL!`.
+fn shows_spill_error<B: Cells>(book: &B, sheet: usize, c: CellRef) -> bool {
+    crate::cells::with_cell(book, sheet, c, |cell| *cell.value == Value::Error(CellError::Spill)).unwrap_or(false)
 }
 
-fn fill_spill(sheet: &mut gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, array: &Array) {
-    for (index, cell) in range.iter().enumerate() {
-        if cell != anchor {
-            sheet.spill.insert(cell, array.data.get(index).cloned().unwrap_or_default());
-        }
+// xljs: through `Cells`, as a walk of the stored cells and one of the spilled values of the range
+// instead of two lookups per cell of it.
+fn spill_is_blocked<B: Cells>(book: &B, sheet: usize, anchor: CellRef, range: RangeRef, end: CellRef) -> bool {
+    if sheet >= book.sheet_count() {
+        return false;
     }
-    sheet.spill_ranges.insert(anchor, range);
+    let in_the_way = || {
+        let mut found = false;
+        book.walk(sheet, range, &mut |c, cell| {
+            found = c != anchor && cell.has_content();
+            !found
+        });
+        if !found {
+            book.walk_spilled(sheet, range, &mut |c, _| {
+                found = c != anchor;
+                !found
+            });
+        }
+        found
+    };
+    end.row >= gridcraft_core::MAX_ROWS
+        || end.col >= gridcraft_core::MAX_COLS
+        || in_the_way()
+        || book.merged_in(sheet, range)
+        || book.in_table(sheet, anchor)
 }
 
 /// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).
@@ -687,12 +714,22 @@ pub fn now_serial() -> f64 {
 /// Evaluates a formula in the context of a cell without storing it (conditional formats, data
 /// validation, Evaluate Formula, Name Manager previews, the CLI `eval`).
 pub fn evaluate(wb: &Workbook, sheet: usize, at: CellRef, formula: &str) -> Value {
-    let body = formula.strip_prefix('=').unwrap_or(formula);
-    let Ok(expr) = gridcraft_formula::parse(body) else { return Value::Error(CellError::Name) };
-    evaluate_expr(wb, sheet, at, &expr)
+    evaluate_in(wb, sheet, at, formula)
 }
 
 pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
+    evaluate_expr_in(wb, sheet, at, expr)
+}
+
+/// xljs: [`evaluate`] for any holder of the cells.
+pub fn evaluate_in<B: Cells>(wb: &B, sheet: usize, at: CellRef, formula: &str) -> Value {
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    let Ok(expr) = gridcraft_formula::parse(body) else { return Value::Error(CellError::Name) };
+    evaluate_expr_in(wb, sheet, at, &expr)
+}
+
+/// xljs: [`evaluate_expr`] for any holder of the cells.
+pub fn evaluate_expr_in<B: Cells>(wb: &B, sheet: usize, at: CellRef, expr: &Expr) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());

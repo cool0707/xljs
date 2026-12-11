@@ -245,7 +245,7 @@ fn same(raw: &CellRawValue, v: &Value) -> bool {
         (CellRawValue::Numeric(a), Value::Number(b)) => a == b,
         (CellRawValue::Bool(a), Value::Bool(b)) => a == b,
         (CellRawValue::Error(a), Value::Error(b)) => *a == error_to(*b),
-        (CellRawValue::String(a) | CellRawValue::Lazy(a), Value::Text(b)) => **a == **b,
+        (CellRawValue::String(_) | CellRawValue::Lazy(_), Value::Text(b)) => *super::xlsx::raw_text(raw) == **b,
         (CellRawValue::RichText(a), Value::Text(b)) => *a.text() == **b,
         _ => false,
     }
@@ -754,7 +754,7 @@ struct Reader<'a> {
 }
 
 impl Host for Reader<'_> {
-    fn workbook(&self) -> &gm::Workbook {
+    fn book(&self) -> &dyn gridcraft_calc::Cells {
         self.wb
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
@@ -1181,7 +1181,7 @@ struct PictureHost<'p, 'a> {
 }
 
 impl Host for PictureHost<'_, '_> {
-    fn workbook(&self) -> &gm::Workbook {
+    fn book(&self) -> &dyn gridcraft_calc::Cells {
         &self.p.e.wb
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {

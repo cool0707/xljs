@@ -11,6 +11,7 @@
 
 use gridcraft_core::CellRef;
 use gridcraft_formula::Expr;
+use gridcraft_calc::Outline;
 use gridcraft_model::{Formula, Workbook};
 
 mod array_formula;
@@ -45,6 +46,13 @@ pub fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>, functi
     array_formula::apply_legacy(wb, cells, functions);
 }
 
+/// [`apply_legacy`] for a host whose own workbook holds the cells: the formulas are read and
+/// replaced through [`gridcraft_calc::Cells`]; the names and tables are asked of it too
+/// ([`gridcraft_calc::Outline`]).
+pub fn apply_legacy_in<B: gridcraft_calc::Cells>(book: &mut B, cells: Vec<(usize, Vec<CellRef>)>, functions: FunctionInfo) {
+    array_formula::apply_legacy_in(book, cells, functions);
+}
+
 /// The defined names analysed so far for [`save_as`] and [`legacy_reading`]: each is analysed once
 /// for all the formulas that refer to it. It holds as long as the workbook's names and tables do
 /// not change.
@@ -62,8 +70,9 @@ pub enum SaveAs {
     Dynamic,
 }
 
-/// How the formula of the cell `at` is saved (the writer's half of `array_formula`).
-pub fn save_as(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut Names) -> SaveAs {
+/// How the formula of the cell `at` is saved (the writer's half of `array_formula`). `wb` is
+/// asked for the names, tables and sheets the formula refers to (a `&Workbook` is one).
+pub fn save_as(wb: &dyn Outline, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut Names) -> SaveAs {
     match array_formula::export(wb, sheet, at, formula, functions, &mut names.0) {
         array_formula::Export::Unchanged => SaveAs::Unchanged,
         array_formula::Export::Legacy(e) => SaveAs::Legacy(e),
@@ -73,6 +82,6 @@ pub fn save_as(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, func
 
 /// The dynamic-array reading of a formula saved without dynamic-array metadata, as Excel shows
 /// it (with `@` where it intersects), when it differs from the formula as saved.
-pub fn legacy_reading(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut Names) -> Option<Formula> {
+pub fn legacy_reading(wb: &dyn Outline, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut Names) -> Option<Formula> {
     array_formula::legacy(wb, sheet, at, formula, functions, &mut names.0)
 }

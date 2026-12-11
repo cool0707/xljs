@@ -1,4 +1,4 @@
-use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value, Workbook};
+use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
 /// SUMIF and AVERAGEIF with a sum range: Excel sizes the sum range like the criteria range.
@@ -37,7 +37,8 @@ const MAX_PRECEDENT_NODES: usize = 1_000_000;
 /// costing 2^k for k operands), with an explicit stack, so a flat chain as long as Excel allows
 /// (`1+1+…`, about 4,000 levels deep) never recurses. Past [`MAX_PRECEDENT_NODES`] the result
 /// is conservative: `dynamic` is set so the formula recalculates every time.
-pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
+// xljs: of any outline (it was `&Workbook`).
+pub fn precedents(wb: &dyn crate::Outline, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
     let mut lambdas = false;
     e.walk(&mut |x| {
         if let Expr::Call(n, _) = x
@@ -70,7 +71,7 @@ enum PrecedentStep<'e> {
 }
 
 struct Precedents<'w> {
-    wb: &'w Workbook,
+    wb: &'w dyn crate::Outline,
     sheet: usize,
     out: Vec<Area>,
     dynamic: bool,

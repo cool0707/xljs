@@ -7,15 +7,16 @@
 use std::collections::HashMap;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{StyleId, Workbook};
 use gridcraft_numfmt::NumberFormat;
 
-/// Rounds values to their cell's displayed precision, remembering each style's parsed format.
+/// Rounds values to their cell's displayed precision, remembering each parsed format.
 /// Styles don't change while it is used (one recalculation pass, one sweep of a workbook).
+// xljs: the format is asked of the outline cell by cell (`Outline::number_format`) and
+// remembered by its code; it was looked up in the workbook's styles and remembered by style.
 #[derive(Default)]
 pub struct DisplayedPrecision {
-    /// Parsed format per style; `None` for General, which keeps the full value.
-    formats: HashMap<StyleId, Option<NumberFormat>>,
+    /// Parsed format per code; `None` for General, which keeps the full value.
+    formats: HashMap<Box<str>, Option<NumberFormat>>,
 }
 
 impl DisplayedPrecision {
@@ -25,21 +26,23 @@ impl DisplayedPrecision {
 
     /// `n` as the format of `c` on sheet `sheet` displays it (the cell's own style, else its
     /// row's, else its column's, as the grid shows it).
-    pub fn round(&mut self, wb: &Workbook, sheet: usize, c: CellRef, n: f64) -> f64 {
-        let Some(sh) = wb.sheet(sheet) else { return n };
-        let id = sh.style_id(c);
-        let fmt = self.formats.entry(id).or_insert_with(|| {
-            let f = NumberFormat::parse_cached(wb.styles.get(id).num_fmt.as_str());
-            (!f.is_general()).then_some(f)
-        });
-        match fmt {
-            Some(f) => f.round_as_displayed(n),
-            None => n,
+    pub fn round(&mut self, wb: &dyn crate::Outline, sheet: usize, c: CellRef, n: f64) -> f64 {
+        if sheet >= wb.sheet_count() {
+            return n;
         }
+        let code = wb.number_format(sheet, c);
+        if let Some(fmt) = self.formats.get(code.as_ref()) {
+            return fmt.as_ref().map_or(n, |f| f.round_as_displayed(n));
+        }
+        let f = NumberFormat::parse_cached(&code);
+        let fmt = (!f.is_general()).then_some(f);
+        let r = fmt.as_ref().map_or(n, |f| f.round_as_displayed(n));
+        self.formats.insert(code.into(), fmt);
+        r
     }
 
     /// Like [`DisplayedPrecision::round`] for a value: only numbers change.
-    pub fn round_value(&mut self, wb: &Workbook, sheet: usize, c: CellRef, v: Value) -> Value {
+    pub fn round_value(&mut self, wb: &dyn crate::Outline, sheet: usize, c: CellRef, v: Value) -> Value {
         match v {
             Value::Number(n) => {
                 let r = self.round(wb, sheet, c, n);
