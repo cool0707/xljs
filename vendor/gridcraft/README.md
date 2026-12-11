@@ -129,6 +129,25 @@ Each change is marked with a comment that starts with `xljs:`.
   its story has names, a filtered table, merged cells, hidden rows, formats, a protected sheet
   and precision as displayed, and must show what the `Workbook` shows.
 
+- **Formulas of one shape share a tree** (item 79 of RAS's roadmap). A column filled down holds
+  one formula per row, each with a tree of its own that differs from the next only in the rows of
+  its relative references. `formula/src/shape.rs` (new, with `pub mod shape` and
+  `pub use shape::Shift` in `lib.rs`): `Shift` (rows and columns), `shape::same` and `shape::hash`
+  (two trees at two cells read the same in R1C1), `shape::range` and `shape::moved` (a reference,
+  a tree, moved by a shift). `model/src/shapes.rs` (new, with `pub mod shapes` and
+  `pub use shapes::Shapes` in `lib.rs`): `Shapes::share(&mut formula, at)` gives a formula the
+  tree of an earlier formula of its shape, with the shift from that formula's cell to this one
+  (`Formula::shift` in `model/src/cell.rs`, not saved). `Formula::expr`, `expr_arc` and
+  `with_expr` still answer the formula's own tree (a moved copy when it is shared), so what reads
+  them is untouched; `Formula::shared` answers the tree as held and the shift, and the engine
+  reads that (`FormulaData::shared` in `calc/src/cells.rs`): `Evaluator::shift` moves each
+  reference of the tree as it is resolved (`reference_areas` in `eval.rs`), `precedents_shifted`
+  in `eval/special.rs` does the same for the graph, and the pass hands each formula its shift
+  (`PassHost::with_shifts`). Trees that are not the formula's are read as written: a defined
+  name, the text INDIRECT parses, a computed criterion (`Evaluator::eval_unshifted`); a LAMBDA
+  keeps the shift of the formula that wrote it (`Lambda::shift`). A host that never calls
+  `Shapes::share` sees no difference. `calc/src/shape_tests.rs` (new) calculates each workbook
+  with and without sharing, edits it, and compares every cell.
 - **Blocks kept for one calculation** (item 79 of RAS's roadmap). A function is given a range
   as an array of its values, which the engine built for every formula: 300 VLOOKUPs into a table
   of 60,000 rows copied the table 300 times, copied its key column and compared the keys one by
@@ -180,7 +199,8 @@ overflow the stack.
    `xlsx-formulas/src/`.
 2. Put the changes above back (search the old tree for `xljs:`; `core/src/kanji.rs`,
    `model/src/math.rs`, `functions/src/text/japanese.rs`, `calc/src/cells.rs`,
-   `calc/src/outline.rs`, `calc/src/cells_tests.rs`, `calc/src/recalc/blocks.rs`, `calc/src/block_tests.rs`,
+   `calc/src/outline.rs`, `calc/src/cells_tests.rs`, `calc/src/recalc/blocks.rs`, `calc/src/block_tests.rs`, `calc/src/shape_tests.rs`,
+   `formula/src/shape.rs`, `model/src/shapes.rs`,
    `functions/src/block.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
 3. Compare the dependencies in GridCraft's manifests with the ones here.
 4. Run the tests above and `cargo test --lib xlsx_calc`, and note the new commit at the top.

@@ -77,7 +77,8 @@ impl<'h> Evaluator<'h> {
         };
         match gridcraft_formula::parse(&text) {
             Ok(Expr::Ref(_)) if !a1_ok => err(CellError::Ref),
-            Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Struct(_))) => match self.eval(&e) {
+            // xljs: the text's tree is not the formula's.
+            Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Struct(_))) => match self.eval_unshifted(&e) {
                 r @ Ev::R(_) => r,
                 _ => err(CellError::Ref),
             },

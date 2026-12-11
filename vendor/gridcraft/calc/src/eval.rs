@@ -20,7 +20,7 @@ mod special;
 use array::map_unary;
 pub use array::{binary_values, zip2};
 pub use format::r1c1_to_a1;
-pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
+pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, precedents_shifted, resized_sum_range};
 
 /// Largest array a reference may expand to.
 pub const MAX_CELLS: u64 = 16_000_000;
@@ -59,6 +59,8 @@ pub struct Lambda {
     pub params: Vec<String>,
     pub body: Expr,
     pub env: Vec<(String, Ev)>,
+    /// xljs: the shift of the formula the body is a part of ([`Evaluator::shifted`]).
+    pub shift: gridcraft_formula::Shift,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +167,11 @@ pub struct Evaluator<'h> {
     pub sheet: usize,
     pub at: CellRef,
     env: Vec<(String, Ev)>,
+    /// xljs: how far the cell is from the one the tree being evaluated was written for (formulas
+    /// of one shape may share a tree: `gridcraft_formula::shape`). The relative parts of the
+    /// tree's references are read moved by it. A tree that is not the formula's (a defined name's,
+    /// the text of INDIRECT, the body of a LAMBDA of another formula) is evaluated under its own.
+    shift: gridcraft_formula::Shift,
     depth: usize,
     /// LAMBDA calls in progress.
     calls: usize,
@@ -233,6 +240,8 @@ impl Ctx for FnCtx<'_, '_> {
             sheet: area.sheet,
             at,
             env,
+            // (The criterion's own tree, moved for the record.)
+            shift: gridcraft_formula::Shift::NONE,
             depth: self.ev.depth,
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
@@ -277,6 +286,7 @@ impl<'h> Evaluator<'h> {
             sheet,
             at,
             env: Vec::new(),
+            shift: gridcraft_formula::Shift::NONE,
             depth: 0,
             calls: 0,
             stack_top: 0,
@@ -285,6 +295,21 @@ impl<'h> Evaluator<'h> {
             exhausted: false,
             active_criteria: Vec::new(),
         }
+    }
+
+    /// xljs: for a tree shared by formulas of one shape: this formula is `shift` away from the one
+    /// the tree was written for.
+    pub fn shifted(mut self, shift: gridcraft_formula::Shift) -> Self {
+        self.shift = shift;
+        self
+    }
+
+    /// xljs: evaluates a tree that is not a part of the formula's (it has no shift).
+    pub(crate) fn eval_unshifted(&mut self, e: &Expr) -> Ev {
+        let saved = std::mem::replace(&mut self.shift, gridcraft_formula::Shift::NONE);
+        let r = self.eval(e);
+        self.shift = saved;
+        r
     }
 
     /// Spends `units` of this cell's work; `false` (and nothing left) when there isn't enough.
@@ -329,7 +354,8 @@ impl<'h> Evaluator<'h> {
     }
 
     pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
-        let range = r.range();
+        // xljs: moved by the shift of a shared tree.
+        let range = gridcraft_formula::shape::range(r, self.shift).ok_or(CellError::Ref)?;
         Ok(self.resolve_sheet(&r.sheet)?.into_iter().map(|sheet| Area { sheet, range }).collect())
     }
 
@@ -511,7 +537,8 @@ impl<'h> Evaluator<'h> {
                     let saved = self.sheet;
                     // Unqualified references in a name refer to the scope sheet.
                     self.sheet = scope;
-                    let r = self.eval(&expr);
+                    // xljs: the name's tree is not the formula's.
+                    let r = self.eval_unshifted(&expr);
                     self.sheet = saved;
                     r
                 }

@@ -39,6 +39,12 @@ const MAX_PRECEDENT_NODES: usize = 1_000_000;
 /// is conservative: `dynamic` is set so the formula recalculates every time.
 // xljs: of any outline (it was `&Workbook`).
 pub fn precedents(wb: &dyn crate::Outline, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
+    precedents_shifted(wb, sheet, e, gridcraft_formula::Shift::NONE)
+}
+
+/// xljs: [`precedents`] of a formula that is `shift` away from the one the tree was written for
+/// (a tree shared by formulas of one shape).
+pub fn precedents_shifted(wb: &dyn crate::Outline, sheet: usize, e: &Expr, shift: gridcraft_formula::Shift) -> (Vec<Area>, bool) {
     let mut lambdas = false;
     e.walk(&mut |x| {
         if let Expr::Call(n, _) = x
@@ -47,7 +53,7 @@ pub fn precedents(wb: &dyn crate::Outline, sheet: usize, e: &Expr) -> (Vec<Area>
             lambdas = true;
         }
     });
-    let mut c = Precedents { wb, sheet, out: Vec::new(), dynamic: false, boxes: Vec::new(), lambdas };
+    let mut c = Precedents { wb, sheet, shift, out: Vec::new(), dynamic: false, boxes: Vec::new(), lambdas };
     c.collect(e);
     (c.out, c.dynamic)
 }
@@ -73,6 +79,8 @@ enum PrecedentStep<'e> {
 struct Precedents<'w> {
     wb: &'w dyn crate::Outline,
     sheet: usize,
+    /// xljs: the shift of the formula from the one the tree was written for.
+    shift: gridcraft_formula::Shift,
     out: Vec<Area>,
     dynamic: bool,
     /// Per-sheet bounding boxes, one list per range operator (`A1:INDEX(…)`) met so far.
@@ -136,13 +144,19 @@ impl Precedents<'_> {
     /// Handles one node for [`Precedents::collect`], queueing the children still to visit.
     fn visit<'e>(&mut self, x: &'e Expr, boxes: Option<usize>, pending: &mut Vec<PrecedentStep<'e>>) {
         match x {
-            Expr::Ref(r) => self.push(r, r.range(), boxes),
+            // xljs: moved by the shift (a reference moved off the sheet reads nothing).
+            Expr::Ref(r) => {
+                if let Some(range) = gridcraft_formula::shape::range(r, self.shift) {
+                    self.push(r, range, boxes);
+                }
+            }
             // The cells SUMIF/AVERAGEIF really read from the sum range (see `resized_sum_range`); when
             // the criteria range's size isn't known statically, recalculate the formula every time.
             Expr::Call(n, args) if resizes_sum_range(n, args.len()) => match (args.first(), args.get(2)) {
                 (Some(Expr::Ref(c)), Some(Expr::Ref(s))) => {
-                    let (crit, sum) = (c.range(), s.range());
-                    self.push(s, resized_sum_range(sum, crit.height(), crit.width()), boxes);
+                    if let (Some(crit), Some(sum)) = (gridcraft_formula::shape::range(c, self.shift), gridcraft_formula::shape::range(s, self.shift)) {
+                        self.push(s, resized_sum_range(sum, crit.height(), crit.width()), boxes);
+                    }
                 }
                 (_, Some(Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Array(_) | Expr::Missing)) => {}
                 _ => self.dynamic = true,

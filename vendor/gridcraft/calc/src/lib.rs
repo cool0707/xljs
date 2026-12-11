@@ -27,5 +27,8 @@ pub use user::{UserArg, UserCall, UserFunctions, UserFunctionsSlot};
 mod block_tests;
 #[cfg(test)]
 mod cells_tests;
+// xljs: formulas of one shape that share a tree.
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tests;

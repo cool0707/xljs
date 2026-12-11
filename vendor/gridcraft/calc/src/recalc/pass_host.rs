@@ -92,6 +92,9 @@ pub(super) struct PassHost<'a, B: Cells = Workbook> {
     python: HashMap<Key, Value>,
     /// xljs: the functions the host defines (`Calc::user_functions`).
     user: crate::UserFunctionsSlot,
+    /// xljs: the shifts of the formulas whose tree in `exprs` is one shared by formulas of its
+    /// shape (`gridcraft_formula::shape`); the others have none.
+    shifts: HashMap<Key, gridcraft_formula::Shift>,
     /// xljs: the arrays of the ranges read more than once in the pass (`blocks.rs`).
     pub(super) blocks: Blocks,
     /// xljs: reads of a formula in progress so far (circular references), which a block's read
@@ -136,6 +139,7 @@ impl<'a, B: Cells> PassHost<'a, B> {
             sums: HashMap::default(),
             python: HashMap::default(),
             user: crate::UserFunctionsSlot::default(),
+            shifts: HashMap::default(),
             blocks: Blocks::default(),
             circular_reads: 0,
         }
@@ -144,6 +148,12 @@ impl<'a, B: Cells> PassHost<'a, B> {
     /// xljs: the functions the host defines.
     pub(super) fn with_user(mut self, user: crate::UserFunctionsSlot) -> Self {
         self.user = user;
+        self
+    }
+
+    /// xljs: the shifts of the formulas that share their tree.
+    pub(super) fn with_shifts(mut self, shifts: HashMap<Key, gridcraft_formula::Shift>) -> Self {
+        self.shifts = shifts;
         self
     }
 
@@ -380,7 +390,9 @@ impl<B: Cells> PassHost<'_, B> {
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
-            let mut ev = Evaluator::new(self, k.0, k.1);
+            // xljs: under the formula's shift.
+            let shift = self.shifts.get(&k).copied().unwrap_or_default();
+            let mut ev = Evaluator::new(self, k.0, k.1).shifted(shift);
             ev.value(&expr)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
