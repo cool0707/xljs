@@ -7,7 +7,7 @@
 //! xl/media. Formulas that refer to such a cell (`=B2`) show the picture
 //! too; Excel saves them with a `vm` of their own.
 //!
-//! umya-spreadsheet (the fork) keeps the `vm` of the cells and writes the
+//! umya-spreadsheet (spreadsheet-core) keeps the `vm` of the cells and writes the
 //! rich values back as they were, without looking into them; what a `vm`
 //! shows is read here.
 

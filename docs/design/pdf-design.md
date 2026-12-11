@@ -50,15 +50,15 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 
 | 項目 | 読み方 |
 |---|---|
-| 用紙・向き・拡大縮小 | umya の `PageSetup`（`paperSize` のコード → mm。不明なら A4） |
-| 次のページ数に合わせて印刷 | `fitToPage` ＋ `fitToWidth` / `fitToHeight`（umya の `PageSetup`。属性がないこと＝1 と 0＝自動は `has_fit_to_width` / `has_fit_to_height` で区別する） |
+| 用紙・向き・拡大縮小 | spreadsheet-core の `PageSetup`（`paperSize` のコード → mm。不明なら A4） |
+| 次のページ数に合わせて印刷 | `fitToPage` ＋ `fitToWidth` / `fitToHeight`（spreadsheet-core の `PageSetup`。属性がないこと＝1 と 0＝自動は `has_fit_to_width` / `has_fit_to_height` で区別する） |
 | 余白・ヘッダー/フッターの位置 | `PageMargins`（ないときは Excel の「標準」0.7/0.75/0.3 インチ） |
 | 印刷範囲・印刷タイトル | 定義された名前 `_xlnm.Print_Area` / `_xlnm.Print_Titles`（シートの名前、ブックの `localSheetId` 付きの名前）。複数の範囲は範囲ごとにページを分ける。列全体・行全体（`$A:$Q`）は使用範囲の端まで。数式の印刷範囲（`OFFSET($A$1,0,0,MAX(IFNA(MATCH(10^10,$B:$B),0)+5,43),7)` のような可変の範囲）は `xlsx_calc::eval_area` で計算する（`OFFSET` と単純な参照だけ。計算できなければ使用範囲） |
-| 白黒印刷 | `pageSetup blackAndWhite`（umya の `PageSetup::black_and_white`）。塗りを消し、文字・罫線を黒にする。`options.blackAndWhite` が優先（`false` で確認用にカラーで出せる） |
-| テーブル（リスト）の書式 | `src/api/xlsx_table.rs`。テーブルの範囲とスタイル名・縞模様などの表示は umya の `Table`、ブック独自のテーブルスタイルは umya の `Workbook::table_styles` と `differential_format`（開いたときに `Book::table_styles`）。見出し行のないテーブル（`headerRowCount` 0）は 1 行目から縞を付ける。組み込みの `TableStyleLight1`〜`Dark11` は系統ごとの近似。要素（全体・縞・先頭/最後の列・見出し行・集計行・角のセル）を優先順に重ね、セル自身の塗り・罫線・文字色（既定の黒以外）が優先する |
+| 白黒印刷 | `pageSetup blackAndWhite`（spreadsheet-core の `PageSetup::black_and_white`）。塗りを消し、文字・罫線を黒にする。`options.blackAndWhite` が優先（`false` で確認用にカラーで出せる） |
+| テーブル（リスト）の書式 | `src/api/xlsx_table.rs`。テーブルの範囲とスタイル名・縞模様などの表示は spreadsheet-core の `Table`、ブック独自のテーブルスタイルは spreadsheet-core の `Workbook::table_styles` と `differential_format`（開いたときに `Book::table_styles`）。見出し行のないテーブル（`headerRowCount` 0）は 1 行目から縞を付ける。組み込みの `TableStyleLight1`〜`Dark11` は系統ごとの近似。要素（全体・縞・先頭/最後の列・見出し行・集計行・角のセル）を優先順に重ね、セル自身の塗り・罫線・文字色（既定の黒以外）が優先する |
 | 改ページ | `rowBreaks` / `colBreaks`（`id` は 0 始まりで、その次の行・列から新しいページ） |
 | ページの順序・枠線の印刷 | `pageOrder="overThenDown"`（`PageSetup::page_order`）、`printOptions gridLines`（`PrintOptions::grid_lines`） |
-| 非表示のシート | umya の `Worksheet::state`（スクリプトで表示・非表示を変えたものもそのとおり） |
+| 非表示のシート | spreadsheet-core の `Worksheet::state`（スクリプトで表示・非表示を変えたものもそのとおり） |
 | ヘッダー/フッター | `oddHeader` / `oddFooter` の `&L` `&C` `&R`。`&P` `&N` → `counter(page)` / `counter(pages)`、`&D` `&T` `&A` `&F` `&Z`、`&B` `&I` `&U` `&S`、`&"フォント,太字"`、`&nn`（サイズ）、`&K`（色）。先頭ページ・偶数ページ用と画像（`&G`）は使わない |
 
 印刷範囲がなければ使用範囲（値・塗り・罫線（斜線も）のあるセル、値のある結合セル、テーブル、画像・グラフ）。先頭の空の行・列は印刷しない。
@@ -98,7 +98,7 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
   多めに見積もると 1 列多く入って余計なページが出るので、余裕は足さない。見積もりはプロポーショナルの和文では広め）。
 - 絵文字は文字の色で描くため、`body` に `font-variant-emoji:text`（カラー絵文字のフォントだとセルの文字の色が付かない）。
 - 書式はセルの CSS をまとめてクラス（`.k0` …）にする。フォント（游ゴシック → `Yu Gothic` などの別名と代わりのフォント）、太字・斜体・下線・取り消し線、
-  文字の色（テーマの色は umya の `argb_with_theme`）、表示形式の色（`[Red]` `[赤]` など）、塗り（単色）、罫線（後述）、斜線（セル全体に重ねた SVG の線。座標はセルに対する %、線の太さ・破線・二重線は罫線の種類から。CSS のグラデーションだと PDF で粗い画像になる）、
+  文字の色（テーマの色は spreadsheet-core の `argb_with_theme`）、表示形式の色（`[Red]` `[赤]` など）、塗り（単色）、罫線（後述）、斜線（セル全体に重ねた SVG の線。座標はセルに対する %、線の太さ・破線・二重線は罫線の種類から。CSS のグラデーションだと PDF で粗い画像になる）、
   横・縦の配置、折り返し、インデント、回転（縦書きは `writing-mode`）、リッチテキスト（ランごとの `<span>`）。
 - 罫線はセルの CSS の border ではなく、ページの表に重ねた 1 つの SVG（`svg.xljs-lines`。`viewBox` の 1 単位 = 1pt）の線（`page_lines`）。
   Chromium は CSS の罫線を CSS の 1px（0.75pt）単位に丸めた塗りの四角で PDF に描くため、ヘアラインが細線と同じ太さになり、
@@ -115,8 +115,8 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
   包まないとランごとに行が分かれて最後のランしか見えない）。`rPr` のないランはセルのフォントのまま、`rPr` のあるランはそれがフォントのすべて
   （Excel はすべての属性を書く）なので、書いていない太字・斜体・下線は「なし」としてセルの書式を打ち消す。色がなければセルの色、自動は黒。
   インライン文字列（`t="inlineStr"`。openpyxl などが書く）のリッチテキストも、共有文字列と同じくランごとに読む
-  （本家の umya は最後のランの文字しか残さない。フォークで修正。7 章）。
-- 縮小して全体を表示（`shrinkToFit`）: セルのスタイルの `Alignment::shrink_to_fit`（フォークで追加。7 章）。セルの文字を `<span class="xljs-shrink" style="zoom:…">` で包み、
+  （本家の umya は最後のランの文字しか残さない。spreadsheet-core で修正。7 章）。
+- 縮小して全体を表示（`shrinkToFit`）: セルのスタイルの `Alignment::shrink_to_fit`（spreadsheet-core で追加。7 章）。セルの文字を `<span class="xljs-shrink" style="zoom:…">` で包み、
   倍率はまず文字から大まかに見積もる（全角 1em、数字 0.5em、区切り記号 0.28em、ほか 0.55em。リッチテキストはランの大きさで）。
   PDF にするときは `print-page.js` の `shrinkToFit` が実際の幅を測って倍率を直す。折り返し・回転のセルでは縮小しない（Excel と同じ）。
   縮小するセルは隣へはみ出さず、数値も `###` にしない。
@@ -130,12 +130,12 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 ### 図形・テキストボックス・画像（`src/api/xlsx_shape.rs`）
 
 ブックを開いたときに描画の部品（`xl/drawings/*`、`xl/media/*`、テーマ。`ChartParts`）を保持しておき、描画の XML を順に読む。
-umya-spreadsheet の図形のモデルは一部しか持たないので使わない（新しいブックは描画の部品がないので、umya の画像だけを置く）。
-XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用でフォークの `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
+spreadsheet-core の図形のモデルは一部しか持たないので使わない（新しいブックは描画の部品がないので、spreadsheet-core の画像だけを置く）。
+XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
 
 | 要素 | 描き方 |
 |---|---|
-| 図形（`sp`）の形 | SVG の path。アンカーの実寸（pt）を viewBox にする。既定の形（`prstGeom`）は ECMA-376 の定義（Part 1 の付録 "Preset Shape Definitions"、187 種）をそのまま評価する（フォークの `drawingml::geometry`）: 調整値（`avLst`）→ ガイドの式（`gdLst`。`*/` `+-` `?:` `pin` `at2` `sin` など。EMU で計算）→ パス（`moveTo` `lnTo` `arcTo` `quadBezTo` `cubicBezTo` `close`。パスごとの `w`/`h` の座標系）。パスごとの塗りの有無・濃淡（`darken` `lighten` など。立方体の側面や額縁の内側）・線の有無も定義のとおり。文字は定義の `rect`（楕円なら内接する四角）の中に置く（反転すると左右・上下も入れ替える）。定義はフォークの `src/drawingml/presets.zip` の `preset_shapes.xml`（フォークの `tools/preset-shapes/make.py` で ECMA の XML から名前空間・空白・接続点・ハンドルを除いたもの。zip は deflate で、初めて使うときに展開する）。定義にない名前は四角 |
+| 図形（`sp`）の形 | SVG の path。アンカーの実寸（pt）を viewBox にする。既定の形（`prstGeom`）は ECMA-376 の定義（Part 1 の付録 "Preset Shape Definitions"、187 種）をそのまま評価する（spreadsheet-core の `drawingml::geometry`）: 調整値（`avLst`）→ ガイドの式（`gdLst`。`*/` `+-` `?:` `pin` `at2` `sin` など。EMU で計算）→ パス（`moveTo` `lnTo` `arcTo` `quadBezTo` `cubicBezTo` `close`。パスごとの `w`/`h` の座標系）。パスごとの塗りの有無・濃淡（`darken` `lighten` など。立方体の側面や額縁の内側）・線の有無も定義のとおり。文字は定義の `rect`（楕円なら内接する四角）の中に置く（反転すると左右・上下も入れ替える）。定義はフォークの `src/drawingml/presets.zip` の `preset_shapes.xml`（フォークの `tools/preset-shapes/make.py` で ECMA の XML から名前空間・空白・接続点・ハンドルを除いたもの。zip は deflate で、初めて使うときに展開する）。定義にない名前は四角 |
 | フリーフォーム（`custGeom`） | 既定の形と同じ評価（`avLst` `gdLst` `rect` `pathLst`。`arcTo` も）。`rect` が空（幅 0）なら文字は枠全体 |
 | 線・コネクタ（`cxnSp`） | 既定の形の直線・カギ線（`bentConnector2`〜`5`）・曲線（`curvedConnector2`〜`5`）。矢じりは閉じていないパスに付ける。矢じり（`headEnd` / `tailEnd` の triangle・stealth・arrow・oval・diamond、大きさ sm/med/lg）は SVG の marker。破線（`prstDash`） |
 | 塗り・線 | `spPr` の `solidFill`（グラデーションは最初の色）・`noFill`・`alpha`、`ln` の幅・色。指定がなければ図形のスタイル（`fillRef` / `lnRef` のテーマの色。線の幅は idx から 0.5/1/1.5pt） |
@@ -150,9 +150,9 @@ XML の木・図形の形・色・アンカーと変形・部品のリレーシ�
 
 ### 条件付き書式（`src/api/xlsx_cond.rs`）
 
-規則は umya-spreadsheet のもの（`Worksheet::conditional_formatting_collection`）を印刷のときに読む（`xlsx_cond::sheet_rules`）。
+規則は spreadsheet-core のもの（`Worksheet::conditional_formatting_collection`）を印刷のときに読む（`xlsx_cond::sheet_rules`）。
 Excel 2010 の拡張（`extLst` の `x14:conditionalFormattings`。負の値と軸のあるデータバー、`3Stars` など）は `conditional_formatting_2010_collection` で、
-両方に書かれたデータバーは `ext_id`（`<x14:id>`）と拡張側の `id` で結ぶ。アイコンセットの種類・データバーの設定・拡張・差分の書式の表示形式はフォークで読み書きできるようにした（7 章）。
+両方に書かれたデータバーは `ext_id`（`<x14:id>`）と拡張側の `id` で結ぶ。アイコンセットの種類・データバーの設定・拡張・差分の書式の表示形式は spreadsheet-core で読み書きできるようにした（7 章）。
 
 - 規則は優先順位（`priority`）の順に当てる。書式の項目（塗り・文字の色・太字・斜体・取り消し線・下線・表示形式・罫線）は先に当たった規則が勝ち、
   「条件を満たす場合は停止」（`stopIfTrue`）で後ろの規則を止める。条件付き書式はセルの書式・テーブルスタイルより優先。白黒印刷では塗りと文字の色を出さない。
@@ -165,11 +165,11 @@ Excel 2010 の拡張（`extLst` の `x14:conditionalFormattings`。負の値と�
   拡張があれば単色/グラデーション（グラデーションは色から白に近い色へ）、枠線、負の値の色、軸（自動＝最小と最大の比、中央、なし。破線）、右から左。値を表示しない設定も。
 - アイコンセット: すべての組み込みのセット（3〜5 個の矢印・旗・信号・記号・評価・四分円・星・三角・ボックス）を SVG で描き、セルの左に置く（大きさは既定のフォントの 12/11 倍。
   縦はセルの縦の配置）。値の文字はアイコンの分だけ左を空ける。逆順（`reverse`）、個別に選んだアイコン（`cfIcon`、「セルのアイコンなし」）、アイコンのみ表示（`showValue="0"`）。
-- umya のモデルを読むので、スクリプトで行・列を挿入・削除すれば範囲も動き、保存したブックにも残る（条件付き書式を書く xljs の API はない）。
+- spreadsheet-core のモデルを読むので、スクリプトで行・列を挿入・削除すれば範囲も動き、保存したブックにも残る（条件付き書式を書く xljs の API はない）。
 
 ### セルに配置した画像（`src/api/xlsx_cellimage.rs`）
 
-Excel の「セルに配置」の画像はリッチ値で、セルの値としてはエラー `#VALUE!` になる。umya-spreadsheet（フォーク）はセルの `vm` を持ち、
+Excel の「セルに配置」の画像はリッチ値で、セルの値としてはエラー `#VALUE!` になる。spreadsheet-core はセルの `vm` を持ち、
 リッチ値の部品を中身を見ずに読んだまま書き戻す（7 章）。`vm` がどの画像を指すかは、ブックを開いたときにここで読んでおく（`Book::cell_images`）。
 
 - セル: `<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>`。`vm`（1 から）→ `xl/metadata.xml` の `valueMetadata` の `bk` → `rc t`（`XLRICHVALUE` の `metadataType`）`v`
@@ -183,7 +183,7 @@ Excel の「セルに配置」の画像はリッチ値で、セルの値とし�
   計算し直して結果が変わったら、その数式の `vm` も外す（`xlsx_calc` の `store`）。
   `vm` のない数式（スクリプトで書いた数式、`vm` を書かないツールが保存した数式）は `xlsx_calc` で評価し、結果が画像なら画像（`xlsx_calc::cell_image`）。
   計算の値 `V::Image` は参照・`IF`・`IFERROR`・`INDEX`・`VLOOKUP` / `HLOOKUP`・`XLOOKUP`（完全一致）をそのまま通り、数値・文字列として使うと `#VALUE!`（`=B2&""` など。Excel と同じ）。
-- 保存（`book.save`）: 画像はセルに残る。umya が `vm` と `xl/metadata.xml` の値のメタデータ、リッチ値の部品（`xl/richData/*` とその画像）を書く。
+- 保存（`book.save`）: 画像はセルに残る。spreadsheet-core が `vm` と `xl/metadata.xml` の値のメタデータ、リッチ値の部品（`xl/richData/*` とその画像）を書く。
   `vm` を持つセルがなくなったブックには書かない。スクリプトで書いた `=B2` のような数式は `vm` なしで保存され、Excel が開いたときの再計算で画像になる
   （数式を書いたブックには `fullCalcOnLoad` が付く）。画像をセルに置く API はない。
 
@@ -291,7 +291,7 @@ Excel の印刷プレビューのように、ページを出して設定を変�
 
 ## 5. テスト
 
-- フォークの `src/drawingml/geometry.rs` の単体テスト: すべての既定の形が評価できること、形の path（`arcTo` の楕円・調整値）、文字の枠、塗りの濃淡、フリーフォームのガイド、すべての文字の変形が評価できること（平ら・アーチ・調整値）。
+- spreadsheet-core の `src/drawingml/geometry.rs` の単体テスト: すべての既定の形が評価できること、形の path（`arcTo` の楕円・調整値）、文字の枠、塗りの濃淡、フリーフォームのガイド、すべての文字の変形が評価できること（平ら・アーチ・調整値）。
 - `src/api/xlsx_table.rs` の単体テスト: テーブルスタイルの読み方、要素の罫線の当て方。
 - `src/api/xlsx_cond/tests.rs`: `testdata/xlsx/conditional.xlsx`（`make_conditional.py`。openpyxl の出力に Excel 2010 の拡張のデータバー（負の値・軸）と `3Stars` を足す）で、強調表示（停止・相対参照の数式・重複・文字列）、カラースケール、データバー、アイコンセット、期間、HTML。
 - `src/api/xlsx_print.rs` の単体テスト: 範囲の読み方、ページの分け方（印刷タイトル・改ページ・非表示）、ヘッダー/フッター、表示形式の色、ページ設定の XML。
@@ -312,20 +312,20 @@ Excel の印刷プレビューのように、ページを出して設定を変�
 
 ## 6. 残務
 
-なし（umya-spreadsheet の制約で残っていたものはフォークで直した。7 章）。
+なし（umya-spreadsheet の制約で残っていたものは spreadsheet-core で直した。7 章）。
 
-## 7. umya-spreadsheet のフォーク
+## 7. spreadsheet-core（umya-spreadsheet のフォーク）
 
 `Cargo.toml` の `[patch.crates-io]` で、本家（MathNya/umya-spreadsheet）の代わりにフォーク
-`cool0707/umya-spreadsheet` の `excel-compat` ブランチを使う。ブランチは本家の 3.1.1 のタグから切ってある（フォークの master は本家の
-4.0 系）。
+`cool0707/spreadsheet-core` の `main` ブランチを使う。本家の 3.1.1 のタグから分かれたもので、クレートの名前は `umya-spreadsheet` のまま
+（2026-12 に `cool0707/umya-spreadsheet` から改名し、本流のブランチを `excel-compat` から `main` にした）。
 
-フォークを直すときも `Cargo.toml` は書き換えない。フォークに xljs と同じ名前のブランチを push すれば、CI の `tools/umya-branch.sh` が
+spreadsheet-core を直すときも `Cargo.toml` は書き換えない。spreadsheet-core に xljs と同じ名前のブランチを push すれば、CI の `tools/core-branch.sh` が
 `.cargo/config.toml` に `[patch.crates-io]` を足してそのブランチで組み立てる（設定ファイルの `[patch]` は `Cargo.toml` のものより優先される）。
-同じ名前のブランチがなければ `Cargo.lock` が固定したコミットのままで、それが `excel-compat` の先頭より古ければ警告を出す。
-フォークのブランチを `excel-compat` に取り込んだら、xljs 側で `cargo update -p umya-spreadsheet` して `Cargo.lock` を進める。
-RAS も同じブランチを同じやり方で使う（RAS は `.github/scripts/umya-branch.sh`）。xljs と RAS が共有するもの・まだ足りないものの一覧は
-フォークの `FORK.md`、保存で落ちるものは `docs/design/save-fidelity.md`。
+同じ名前のブランチがなければ `Cargo.lock` が固定したコミットのままで、それが `main` の先頭より古ければ警告を出す。
+spreadsheet-core のブランチを `main` に取り込んだら、xljs 側で `cargo update -p umya-spreadsheet -p gridcraft-core` して `Cargo.lock` を進める。
+RAS も同じブランチを同じやり方で使う（RAS は `.github/scripts/core-branch.sh`）。xljs と RAS が共有するもの・まだ足りないものの一覧は
+spreadsheet-core の README、保存で落ちるものは `docs/design/save-fidelity.md`。
 
 直したもの:
 
@@ -429,7 +429,7 @@ RAS も同じブランチを同じやり方で使う（RAS は `.github/scripts/
     ウィンドウ枠・選択範囲・改ページ・フィルターの範囲と列の番号）を、行・列の挿入と削除で動かす（`KeptRelationships::shift_elements`）。
   - ふりがなの設定（シートの既定と文字列ごとの種類・配置・フォント、行・列の表示）、`fileVersion`、書き込みのパスワードと読み取り専用の推奨
     （`fileSharing`）、エラーチェックを無視するセル（`ignoredErrors`。行・列の挿入と削除で動く）、`sheetCalcPr` は、読んだまま持つのをやめて
-    モデルから設定できるようにした（フォークの `FORK.md` 2.2）。xljs のスクリプトの API にはまだない。
+    モデルから設定できるようにした（spreadsheet-core の README の 2.1）。xljs のスクリプトの API にはまだない。
   - 名前の定義を編集できるようにした（スコープを指定した追加・検索・削除、コメント・マクロを名前として登録したものの属性）。あわせて、
     `DefinedName::set_address` が前の参照に足していたこと、シートを削除すると後ろのシートの名前のスコープがずれていたことを直した。
   - シート・ブックの保護のパスワードのハッシュが Excel と違い、umya で設定したパスワードを Excel が受け付けなかった（SHA-512 の繰り返しの各回で、
@@ -451,5 +451,5 @@ RAS も同じブランチを同じやり方で使う（RAS は `.github/scripts/
   （`controls`。種類・位置・文字・リンクするセル・状態・値。RAS から移した。読むだけで、保存は読んだまま持つ部品のまま。モデルには入れない）。
   xljs の印刷と RAS のブックの表示が同じものを使う（コントロールは今は RAS だけ。xljs の印刷は描いていない）。HTML/SVG にするところは各プログラムに残す。
 
-本家の版を上げるときは、`excel-compat` ブランチを新しいタグへ載せ替える（本家に取り込まれた修正は落とす）。どちらも取り込まれたら
+本家の版を上げるときは、`main` ブランチを新しいタグへ載せ替える（本家に取り込まれた修正は落とす）。どちらも取り込まれたら
 `[patch.crates-io]` を消して本家に戻す。

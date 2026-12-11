@@ -4,7 +4,7 @@
 //!
 //! The geometry of shapes (all the preset shapes, and freeforms), the
 //! colors, anchors and transforms are read with umya-spreadsheet's
-//! `drawingml` (in the fork; RAS draws workbooks with it too).
+//! `drawingml` (in spreadsheet-core; RAS draws workbooks with it too).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

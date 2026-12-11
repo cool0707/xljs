@@ -1,7 +1,7 @@
 # 数式の計算（`book.calculate()`・`cell.calc()`）
 
 Excel がない環境で、ブックの数式を計算して結果をセルに入れる仕組みのメモ。
-実装は `src/api/xlsx_calc.rs`、計算エンジンは umya-spreadsheet のフォークの `gridcraft/`（GridCraft から取り込んだもの。RAS と共用）。
+実装は `src/api/xlsx_calc.rs`、計算エンジンは spreadsheet-core（umya-spreadsheet のフォーク）の `gridcraft/`（GridCraft から取り込んだもの。RAS と共用）。
 
 ## 1. 何ができるか
 
@@ -21,45 +21,45 @@ Excel がない環境で、ブックの数式を計算して結果をセルに�
 - [storytold/gridcraft](https://github.com/storytold/gridcraft)（MIT OR Apache-2.0）: 表計算アプリ。数式の構文解析、関数 約 490 個＋特殊な 33 個（`IF`・`LET`・`LAMBDA`・`OFFSET`・`INDIRECT`・`SUBTOTAL`・`TEXT` など）、依存グラフによる再計算、スピル、循環参照の検出がクレートに分かれている。
 - [clark-labs-inc/libreoffice-rs](https://github.com/clark-labs-inc/libreoffice-rs)（MIT）: 数式の評価は `lo_calc` の約 1,000 行で、関数は `SUM`・`AVERAGE`・`MIN`・`MAX`・`COUNT`・`IF`・`AND`・`OR`・`NOT`・`CONCAT`・`LEN`・`ABS`・`ROUND` の 13 個。xljs がそれまで持っていた簡易計算（約 45 関数）より少ない。
 
-gridcraft を使う。元のリポジトリへの依存ではなく、写したものを持つ（初めは xljs の `vendor/gridcraft/`。2026-12-11 に RAS と共用するため umya-spreadsheet のフォークの `gridcraft/` に移し、xljs・RAS はフォークの `excel-compat` から git で取る）。理由:
+gridcraft を使う。元のリポジトリへの依存ではなく、写したものを持つ（初めは xljs の `vendor/gridcraft/`。2026-12-11 に RAS と共用するため spreadsheet-core の `gridcraft/` に移し、xljs・RAS は spreadsheet-core の `main` から git で取る）。理由:
 
 - 日本語の Excel に合わせるために中を変える必要がある（8 章）。
 - 元のリポジトリが消えても・履歴が書き換わってもビルドできる。
 - 計算に要らない部分（数式の組版＝RaTeX、xlsx の読み書き、画面）を持ち込まない。追加の外部クレートはない（`thiserror`・`log`・`sha2`・`chrono`・`serde`・`regex` は xljs がすでに使っている版）。
 
-取り込んだもの・変えたところ・更新の手順はフォークの `gridcraft/README.md`。
+取り込んだもの・変えたところ・更新の手順は spreadsheet-core の `gridcraft/README.md`。
 
 ## 3. エンジンとブック
 
-ブックは umya-spreadsheet が持ち、エンジンはセルを umya から直に読む（gridcraft-calc の `Cells`・`Outline` トレイトを `xlsx_calc.rs` の `Grid` / `GridRef` が umya の上に実装する。RAS の `book/grid.rs` と同じ形。RAS のロードマップの 76）。
+ブックは spreadsheet-core が持ち、エンジンはセルを spreadsheet-core から直に読む（gridcraft-calc の `Cells`・`Outline` トレイトを `xlsx_calc.rs` の `Grid` / `GridRef` が spreadsheet-core の上に実装する。RAS の `book/grid.rs` と同じ形。RAS のロードマップの 76）。
 エンジンが自分で持つのは、ブックから作り直せるもの（解析した数式・依存関係のグラフ）と、保存するまでファイルに置き場のないものだけ（`State`）。
 
 | 持つもの | 中身 |
 |---|---|
-| 解析した数式（`SheetState::formulas`） | エンジンが計算する数式を、セルの位置ごとに。同じ形の数式は木を共有する（`Shapes::share`）。数式の文字列は umya のセルのまま |
+| 解析した数式（`SheetState::formulas`） | エンジンが計算する数式を、セルの位置ごとに。同じ形の数式は木を共有する（`Shapes::share`）。数式の文字列は spreadsheet-core のセルのまま |
 | 計算しない数式（`skipped`） | 下の「計算しない数式」。エンジンからは保存値の定数に見える |
 | まだ保存していない結果（`pending`） | 計算した結果のうち、保存値と違うもの。エンジンは保存値より先にこれを読む。`store`（`book.calculate()`・印刷）がセルへ書いて空にする |
 | ファイルに書けないエラー（`extra`） | `#SPILL!`・`#CALC!`・循環参照など。ファイルには書ける形（`#VALUE!`、循環参照は保存値のまま）で入り、エンジンはこちらを読む |
 | スピルした値と範囲（`spill`・`spill_ranges`） | 配列数式・スピルする数式が埋める値。`store` が普通のセルとして書く |
 | ファイルの上の配列の範囲（`filled`） | 前回の `store`（はじめは開いたとき）にファイルの配列が埋めていた範囲。その中の値のセルは数式の結果なので、エンジンからは見えない（代わりに `spill` を読む） |
-| 名前・テーブル・結合セル・フィルター（`Look`） | はじめて計算が要るときに umya から読む。変えるのは `sheet_mut` だけなので、そのときエンジンごと捨てる。非表示の行・列の幅・書式（`CELL` 関数）・保護は umya を直に読む |
+| 名前・テーブル・結合セル・フィルター（`Look`） | はじめて計算が要るときに spreadsheet-core から読む。変えるのは `sheet_mut` だけなので、そのときエンジンごと捨てる。非表示の行・列の幅・書式（`CELL` 関数）・保護は spreadsheet-core を直に読む |
 
 `pending` を使うのは、`book.calculate()` を呼ぶまで数式の結果を `cell.value` に入れない（d.ts に書いた動き）ため。
 `cell.calc()`・条件付き書式・印刷の前の計算は、依存する数式を計算し直すが、保存値は `calculate()` か印刷まで変えない。
 
 エンジンは `Book::calc` に持ち、ブックを閉じるか、追えない変更（`calc_reset`）があるまで使い回す。
 以前はセル・名前・テーブルをエンジンのモデル（`gridcraft_model::Workbook`）に写していた（開くときにセルの数だけの時間とメモリ）。
-フィルターの条件は今もエンジンに渡さず、フィルターの範囲の中で隠れている行を「フィルターで隠れた行」とみなす（umya は `FilterColumn::criteria` で読める）。
+フィルターの条件は今もエンジンに渡さず、フィルターの範囲の中で隠れている行を「フィルターで隠れた行」とみなす（spreadsheet-core は `FilterColumn::criteria` で読める）。
 
 ### 数式の読み方
 
 ファイルの数式は、保存のされ方で意味が変わる。GridCraft の xlsx の読み込みと同じ扱いにしている（`make`）。
 
-- **共有数式**（`t="shared"`）: umya が各セル用にずらした文字列（`CellFormula::text()`）を使う。
+- **共有数式**（`t="shared"`）: spreadsheet-core が各セル用にずらした文字列（`CellFormula::text()`）を使う。
 - **配列数式**（`t="array"`、`ref` あり）: `cm` 属性がなければ Ctrl+Shift+Enter の配列数式で、`ref` の範囲を埋める。`cm` があればスピルする数式。どちらも、範囲の先頭以外のセルにファイルが持っている値は、エンジンの「スピルした値」として読み、セルとしては見せない（`filled`。セルに見えるとスピルを妨げる）。
 - **それ以外の数式**: 動的配列のメタデータ（`cm`）がない数式を、Excel は「暗黙的な交差」で 1 つの値にする。GridCraft の解析（`gridcraft-xlsx-formulas` の `apply_legacy`）で、交差が起きる場所に `@` を入れてから計算する。`=A1:A5` を 3 行目に書けば A3 の値になる。
-- スクリプトが `cell.formula` で書いた数式は、書くときに上の 3 つのどれかの形にして umya のセルに入れる（4 章）。エンジンから見ると、ファイルから読んだ数式と区別がない。
-- ブックの「反復計算を行う」（`calcPr` の `iterate`・`iterateCount`・`iterateDelta`）は、エンジンが umya から読む（`Outline::calc_settings`）。有効なブックでは、循環参照を最大反復回数まで、または変化が設定より小さくなるまで繰り返し計算する。Excel と同じく、計算のたびにいまの値から続ける（`=A1+1` を A1 に書いたブックは、`calculate()` のたびに反復回数だけ増える）。
+- スクリプトが `cell.formula` で書いた数式は、書くときに上の 3 つのどれかの形にして spreadsheet-core のセルに入れる（4 章）。エンジンから見ると、ファイルから読んだ数式と区別がない。
+- ブックの「反復計算を行う」（`calcPr` の `iterate`・`iterateCount`・`iterateDelta`）は、エンジンが spreadsheet-core から読む（`Outline::calc_settings`）。有効なブックでは、循環参照を最大反復回数まで、または変化が設定より小さくなるまで繰り返し計算する。Excel と同じく、計算のたびにいまの値から続ける（`=A1+1` を A1 に書いたブックは、`calculate()` のたびに反復回数だけ増える）。
 
 ### 計算しない数式
 
@@ -99,7 +99,7 @@ Excel が開いたときに計算してスピルさせる（数式を書いた�
 動的配列のない Excel（2019 以前）では、`cm` の付いた数式は Ctrl+Shift+Enter の配列数式（`{=...}`）として開く。
 
 判定には名前の定義とテーブルが要る（名前が範囲を指すか、`[@列]` がどのテーブルか）。セルは要らないので、エンジンとは別に、
-umya から読んだ名前・テーブル（`Look`）と解析した名前の控え（`Names`）を `Book::shape`（`Shape`）に持ち、`Outlined` が `Outline` として答える。エンジンと同じとき（`calc_reset`）に捨てる。
+spreadsheet-core から読んだ名前・テーブル（`Look`）と解析した名前の控え（`Names`）を `Book::shape`（`Shape`）に持ち、`Outlined` が `Outline` として答える。エンジンと同じとき（`calc_reset`）に捨てる。
 
 ### 読む（`formula_shown`）
 
@@ -117,7 +117,7 @@ umya から読んだ名前・テーブル（`Look`）と解析した名前の控
 （値・数式の書き込みの入口）で、書く先が範囲の中なら範囲を手放す（Excel でスピルの上に入力したときと同じ）。
 
 - 先頭以外のセルに書いた: 数式が置いていた値を消し、数式の `ref` を自分のセルだけにする。書いた値は残り、数式は計算すると `#SPILL!`
-  （ファイルと `cell.value` では `#VALUE!`。umya と xlsx が `#SPILL!` を持てない。`cell.calc()` は `#SPILL!`）。空を書いた（消した）ときは、次の計算でまたスピルする。
+  （ファイルと `cell.value` では `#VALUE!`。spreadsheet-core と xlsx が `#SPILL!` を持てない。`cell.calc()` は `#SPILL!`）。空を書いた（消した）ときは、次の計算でまたスピルする。
 - 先頭のセル（数式）に書いた: 数式が置いていた値を消す。
 
 範囲は、シートに最初に書くときにセルを 1 回なめて集める（`Areas::scan`。数式の `ref` だけを見る）。`store` が範囲を変えたとき・`calc_reset` のときに捨てて、次に書くときに集め直す。
@@ -138,7 +138,7 @@ umya から読んだ名前・テーブル（`Look`）と解析した名前の控
 ### 同じ範囲を何度も読む数式
 
 関数は範囲を値の配列として受け取る。以前は数式ごとにその配列を作っていたので、6 万行の表を引く VLOOKUP が 300 個あると、表を 300 回写して、キーを 300 × 6 万回比べていた。
-1 回の計算の間はセルの値が変わらない（定数はそのまま、数式はその計算で出た結果を持ち続ける）ので、同じ範囲を 2 回目に読むときから配列を取っておき（フォークの `gridcraft/calc/src/recalc/blocks.rs`）、関数は取ってある配列に索引を付けて使う（フォークの `gridcraft/functions/src/block.rs`）。
+1 回の計算の間はセルの値が変わらない（定数はそのまま、数式はその計算で出た結果を持ち続ける）ので、同じ範囲を 2 回目に読むときから配列を取っておき（spreadsheet-core の `gridcraft/calc/src/recalc/blocks.rs`）、関数は取ってある配列に索引を付けて使う（spreadsheet-core の `gridcraft/functions/src/block.rs`）。
 
 - 完全一致の検索（VLOOKUP・HLOOKUP・MATCH・XLOOKUP・XMATCH。ワイルドカードを除く）は、キーの列のハッシュの索引を引く。
 - 条件で数える・合計する関数（COUNTIF・COUNTIFS・SUMIF・SUMIFS・AVERAGEIF・AVERAGEIFS・MAXIFS・MINIFS）は、範囲の中の違う文字列ごとに 1 回だけ条件を調べ、セルごとには表を引くだけにする。
@@ -157,7 +157,7 @@ umya から読んだ名前・テーブル（`Look`）と解析した名前の控
 
 ### 同じ形の数式が共有する木
 
-下へコピーした列の数式は、相対参照の行が違うだけで形（R1C1 で書いたときの文字列）は同じ。エンジンは、形が同じ数式に 1 本の木を共有させられる（フォークの `gridcraft/formula/src/shape.rs`、`model/src/shapes.rs` の `Shapes::share`）。
+下へコピーした列の数式は、相対参照の行が違うだけで形（R1C1 で書いたときの文字列）は同じ。エンジンは、形が同じ数式に 1 本の木を共有させられる（spreadsheet-core の `gridcraft/formula/src/shape.rs`、`model/src/shapes.rs` の `Shapes::share`）。
 共有した数式は、木と「その木が書かれたセルから自分のセルまでのずれ」（`Formula::shift`）を持ち、評価と依存関係の収集は、参照を解決するところでずれを足す（木は写さない）。数式のものではない木（名前の定義、INDIRECT が解析した文字列）はずらさない。
 `Formula::expr()` などは、これまでどおりその数式自身の木（共有しているときはずらした写し）を返すので、数式を文字列に戻す・保存する・行の挿入で書き換える処理は変わらない。
 共有するかどうかは、数式を持つ側が決める（`Shapes::share` を呼ばなければ何も変わらない）。xljs は数式を読むとき（`State::set_parsed`）に、RAS はブックを開いたときと数式を入力・貼り付けしたときに呼ぶ。
@@ -177,7 +177,7 @@ umya から読んだ名前・テーブル（`Look`）と解析した名前の控
 
 ## 6. 結果をセルへ（`store`）
 
-- 数式のセル: `pending` の結果を `set_formula_result_*` で保存値にする（数式は残る）。エラーは umya が書ける 8 種類に寄せる（`#SPILL!`・`#CALC!` は `#VALUE!`）。
+- 数式のセル: `pending` の結果を `set_formula_result_*` で保存値にする（数式は残る）。エラーは spreadsheet-core が書ける 8 種類に寄せる（`#SPILL!`・`#CALC!` は `#VALUE!`）。
 - 配列数式・スピルする数式が埋めるセル: 値を普通のセルとして書く（Excel が保存するのと同じ形）。結果が小さくなって埋めなくなったセルは空にし、数式の `ref` を新しい範囲にする。
   スピルできなかった数式（`#SPILL!`）の `ref` は自分のセルだけ。範囲が変わったシートは、書き込みの側の範囲の控え（`Areas`）を捨てる。
 - `changed` は、保存値が変わったセルの数。
@@ -187,7 +187,7 @@ umya から読んだ名前・テーブル（`Look`）と解析した名前の控
 `cell.value` を読むたび・`save()` のたびに自動で計算する案は採らなかった。
 
 - エンジンを作るには数式をすべて解析して依存関係を調べるので、数式の数に比例した時間とメモリがかかる。数百万セルのデータに数式が少しあるだけのブックを開いて追記して保存する、というスクリプトが急に遅くなる・メモリの見張りで止まることがある。
-- 保存したファイルは Excel で開けば計算される（umya が古い `calcId` を書くので、Excel は開いたときに計算し直す。数式を書いたブックには `fullCalcOnLoad` も付けている）。
+- 保存したファイルは Excel で開けば計算される（spreadsheet-core が古い `calcId` を書くので、Excel は開いたときに計算し直す。数式を書いたブックには `fullCalcOnLoad` も付けている）。
 
 印刷だけは自動で計算する。PDF は Excel が直す機会がなく、印刷するブックは大きくないため。
 数式のないブックではエンジンを作らない（`refresh`）。
@@ -245,17 +245,17 @@ Excel の実機で確かめられていないところ（調べのつく資料�
 
 ## 10. 制限
 
-- `#SPILL!`・`#CALC!` はファイルが持てない（umya のエラーは Excel 2007 の 8 種類）。Excel と同じく `#VALUE!` として保存し、`cell.value` もそうなる。
+- `#SPILL!`・`#CALC!` はファイルが持てない（spreadsheet-core のエラーは Excel 2007 の 8 種類）。Excel と同じく `#VALUE!` として保存し、`cell.value` もそうなる。
 - 複数のセルに入力した Ctrl+Shift+Enter の配列数式は、スクリプトからは書けない（読んだものは保存し、計算する）。先頭以外のセルの `cell.formula` は `null`。
 - 反復計算の途中の値を使う `cell.calc()` は、いまの値から 1 回だけ計算した結果を返す（`calculate()` は設定の回数まで繰り返す）。
-- 「表示桁数で計算する」は使わない（既定の結果になる）。`CELL("format")`・`CELL("width")`・`CELL("protect")` は umya のセルの書式・列の幅・シートの保護を読む。
+- 「表示桁数で計算する」は使わない（既定の結果になる）。`CELL("format")`・`CELL("width")`・`CELL("protect")` は spreadsheet-core のセルの書式・列の幅・シートの保護を読む。
 - 条件付き書式・印刷範囲の数式は、エンジンが見ているセルの値（まだ保存していない結果を含む）で計算する（`eval_at`・`eval_area`）。
 
 ## 11. 検証
 
 - `testdata/xlsx/calc.xlsx`（`make_calc.py`。xlsxwriter が Excel と同じ形で配列数式・スピルの数式とメタデータを書く）: 139 個の数式とその期待値。Excel（Office 2021）に同じブックを再計算させた結果と一致することを確かめてある（`tools/excel-verify`）。数式は Excel が保存する形（`_xlfn.`・`_xlpm.`・`_xlfn.ANCHORARRAY`）で入っている。配列数式・スピル・テーブル・共有数式・計算しない数式のシートもある。
 - `src/api/xlsx_calc/tests.rs`: 上のブックを使う単体テスト。差分の計算、時計、接頭辞、印刷範囲。配列数式・スピルの保存（保存したファイルの XML と、開き直したときの数式・値）、スクリプトが書いた数式のスピルと保存の形、`@` を付けた読み方、範囲への書き込み、反復計算。
-- umya のフォークの `tests/array_formula.rs`: 配列数式と動的配列のメタデータの読み書き（ほかの種類のメタデータとの混在、行・列の挿入、読んだままの形で書くシート）。
+- spreadsheet-core の `tests/array_formula.rs`: 配列数式と動的配列のメタデータの読み書き（ほかの種類のメタデータとの混在、行・列の挿入、読んだままの形で書くシート）。
 - `testdata/scripts/calc.test.js`: スクリプトから見た動き（デバッガ経由でも流れる）。
 - 取り込んだクレートのテストは `cargo test -p gridcraft-calc` などで走る（`cargo test --lib` には入らない）。
 
