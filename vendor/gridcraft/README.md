@@ -74,6 +74,37 @@ Each change is marked with a comment that starts with `xljs:`.
   formula has a LET or a LAMBDA: a user-defined function depends on its arguments only, as
   Excel's that are not volatile.
 
+- **`calc/src/cells.rs`** (new, with `pub mod cells` in `lib.rs`): the `Cells` trait, through
+  which the engine reads and writes cells. The engine reached into the model's cell store
+  itself (`Sheet::cells`, `Sheet::spill`, `Sheet::spill_ranges`), so a host whose own workbook
+  holds the cells (xljs and RAS keep them in umya-spreadsheet) copied every cell into the model
+  and every result back. The direction (item 76 of RAS's roadmap) is that the host's workbook owns
+  the cells and the engine keeps only what it can work out again (parsed formulas, the dependency
+  graph); this is the boundary for it, with no change of behaviour. The trait covers cells only:
+  the value, formula (`FormulaData`: tree, text, legacy array range) and Python result of a stored
+  cell, walks of a range and of a sheet in row order (visitors that are lent a `CellView` for the
+  call, so a host need not store `Value`s), the used range, the spilled values and spill areas,
+  and the writes of a calculation (a result, a spill laid out or removed, a formula replaced by
+  its legacy reading). What is not a cell (sheets, names, tables, merged cells, hidden rows,
+  styles, settings) is still read from a `Workbook`, `Cells::outline`. `Workbook` implements the
+  trait at the end of the file, which is the only code of `calc` and `xlsx-formulas` (tests aside)
+  that touches the three fields. The entry points keep their signatures and have a variant for
+  any `Cells` beside them: `Calc::rebuild_in`, `recalc_all_in`, `cells_changed_in`,
+  `recalc::evaluate_in`, `evaluate_expr_in`, and `apply_legacy_in` of `xlsx-formulas` (which now
+  depends on `gridcraft-calc` for the trait). Changed for it: `calc/src/recalc.rs` (the graph is
+  built, the dirty set found and the results written through the trait; `spill_is_blocked` walks
+  the range instead of looking up each cell), `recalc/pass_host.rs` (`PassHost` is generic over
+  the cells; `spills_as_before` and the range reads walk them; `stored_spill_in` moved into the
+  `Workbook` implementation), `eval.rs` (`Host::book`, the cells the evaluator reads apart from
+  values, which defaults to the workbook; the default `spill_range` and `used_range` and the
+  formula of a computed criterion go through it), `eval/call.rs` (ISFORMULA, FORMULATEXT),
+  `eval/reference_fns.rs` (SUBTOTAL's nested SUBTOTALs) and `xlsx-formulas/src/array_formula.rs`
+  (`apply_legacy`; `legacy_expr` split off `legacy`). `calc/src/cells_tests.rs` (new) runs the
+  same calculations on a `Workbook` and on a second implementation with the cells in hash maps.
+  Not behind the trait yet: a cell's style, which `Sheet::style_id` reads from the cell store
+  (precision as displayed, `CELL("format")` and `CELL("protect")`, FORMULATEXT of a hidden
+  formula).
+
 `NOW()` and `TODAY()` need no change: xljs gives the engine the local time (`Calc::fixed_now`).
 Iterative calculation needs none either: xljs sets `Workbook::calc` from the workbook's `calcPr`.
 
@@ -95,7 +126,7 @@ overflow the stack.
    over the directories here, and `crates/xlsx/src/{array_formula,fmla}.rs` over
    `xlsx-formulas/src/`.
 2. Put the changes above back (search the old tree for `xljs:`; `core/src/kanji.rs`,
-   `model/src/math.rs`, `functions/src/text/japanese.rs` and `xlsx-formulas/src/lib.rs` are whole
-   files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
+   `model/src/math.rs`, `functions/src/text/japanese.rs`, `calc/src/cells.rs`,
+   `calc/src/cells_tests.rs` and `xlsx-formulas/src/lib.rs` are whole files of xljs), and cut the list of prefixed functions out of `crates/xlsx/src/tables.rs` again.
 3. Compare the dependencies in GridCraft's manifests with the ones here.
 4. Run the tests above and `cargo test --lib xlsx_calc`, and note the new commit at the top.
