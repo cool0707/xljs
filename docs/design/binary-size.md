@@ -111,7 +111,7 @@ natives は機能ごとに `sqlite::install` などで登録しているので�
 
 ## 4. 数式の計算エンジンを足したとき（2026-11）
 
-`book.calculate()` のために GridCraft の計算エンジンを取り込んだ（`vendor/gridcraft`、`docs/design/calc-design.md`）。
+`book.calculate()` のために GridCraft の計算エンジンを取り込んだ（umya-spreadsheet のフォークの `gridcraft/`、`docs/design/calc-design.md`）。
 
 | | Linux x64（`cargo build --release`） |
 |---|---|
