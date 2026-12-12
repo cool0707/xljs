@@ -215,7 +215,7 @@ GridCraft は英語の Excel を基準にしている。次のところを変え
 ### 漢数字（`[DBNum1]`・`[DBNum2]`・`[DBNum3]`）
 
 数字の書き方は `gridcraft-core` の `kanji.rs`（xljs が足したファイル）にまとめ、`TEXT()`（`gridcraft-numfmt`）・`NUMBERSTRING`・
-セルの表示（`src/api/numfmt.rs`。`cell.text` と印刷）が同じものを使う。
+セルの表示（`cell.text` と印刷。`src/api/numfmt.rs` は `gridcraft-numfmt` を呼ぶだけ）が同じものを使う。
 
 | 表示形式 | 12345 | 書き方 |
 |---|---|---|
