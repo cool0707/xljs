@@ -147,7 +147,7 @@ pub fn open_bytes(data: &[u8], path: String) -> Result<Book> {
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(Error::msg("the encrypted file is not supported"));
     }
-    let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data), true).map_err(zerr)?;
+    let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data)).map_err(zerr)?;
     let mut b = Book::new(wb, path);
     b.charts = Some(super::xlsx_chart::ChartParts::collect(data));
     b.cell_images = super::xlsx_cellimage::CellImages::collect(data);
@@ -444,7 +444,7 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
             }
             Ok(Value::new_number(ctx.clone(), *f))
         }
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+        raw @ CellRawValue::String(_) => {
             let s = raw_text(raw);
             if s.is_empty() {
                 return Ok(Value::new_null(ctx.clone()));
@@ -463,7 +463,6 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
 pub(crate) fn raw_text(raw: &CellRawValue) -> &str {
     match raw {
         CellRawValue::String(s) => s,
-        CellRawValue::Lazy(s) => s,
         _ => "",
     }
 }
@@ -471,7 +470,7 @@ pub(crate) fn raw_text(raw: &CellRawValue) -> &str {
 fn has_value(c: &umya_spreadsheet::Cell) -> bool {
     match c.raw_value() {
         CellRawValue::Empty => false,
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => !raw_text(raw).is_empty(),
+        raw @ CellRawValue::String(_) => !raw_text(raw).is_empty(),
         _ => true,
     }
 }
@@ -491,7 +490,7 @@ impl Used {
     pub(crate) fn has(self, c: &umya_spreadsheet::Cell) -> bool {
         let filled = match c.raw_value() {
             CellRawValue::Empty => false,
-            raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+            raw @ CellRawValue::String(_) => {
                 let s = raw_text(raw);
                 !if self.skip_blank { s.trim().is_empty() } else { s.is_empty() }
             }
@@ -916,7 +915,7 @@ pub(super) fn install(n: &N) {
             let (col, row) = cell_at(a, b, &sheet, &r)?;
             let c = b.cell_mut(&sheet, col, row).map_err(|e| a.throw(&e))?;
             let text = match c.raw_value() {
-                raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => raw_text(raw).to_string(),
+                raw @ CellRawValue::String(_) => raw_text(raw).to_string(),
                 CellRawValue::RichText(t) => t.text().to_string(),
                 _ if reading.is_none() => String::new(),
                 _ => return Err(a.throw(&err!("xlsx.phoneticNotText", r.clone()))),
@@ -931,8 +930,7 @@ pub(super) fn install(n: &N) {
                     c.cell_value_mut().set_phonetic_runs(&[], None);
                 }
             }
-            // PHONETIC reads the furigana of the whole workbook.
-            b.calc_reset();
+            // (PHONETIC asks the cell for its furigana: the cell is one written, `cell_mut`.)
             Ok(())
         })?;
         a.undefined()

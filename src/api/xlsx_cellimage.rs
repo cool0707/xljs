@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(picture(&b, "商品", (1, 2)), None);
         assert_eq!(picture(&b, "参照", (1, 2)), Some(1));
         // They go with their cells.
-        b.sheet_mut("商品").unwrap().insert_new_row(3, 2);
+        crate::api::xlsx_edit::edit_lines(&mut b, "商品", crate::api::xlsx_edit::Lines { columns: false, at: 3, count: 2, insert: true }).unwrap();
         assert_eq!(picture(&b, "商品", (2, 2)), Some(0));
         assert_eq!(picture(&b, "商品", (2, 3)), None);
         assert_eq!(picture(&b, "商品", (2, 5)), Some(1));

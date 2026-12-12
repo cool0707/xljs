@@ -36,8 +36,9 @@ ov.cell("B2").value = "未チェックの件数が表示されるので、自身
 ov.cell("H4").value = "右寄せの長いテキストです";
 ov.setStyle("H4", { align: "right" });
 const oh = ov.toHtml();
-// About 37 em of 11pt text from B: B:J (H4 runs over the empty cells to its left, inside them).
-equal(oh.match(/<col /g).length, 9, "B:J for the text in B2");
+// About 37 em of 11pt text from B, in columns of the default width (72 px): B:I (H4 runs over the
+// empty cells to its left, inside them).
+equal(oh.match(/<col /g).length, 8, "B:I for the text in B2");
 ok(oh.includes(">未チェックの件数"), "the text");
 wb.removeSheet("はみ出し");
 

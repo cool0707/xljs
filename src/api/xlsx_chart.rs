@@ -83,7 +83,7 @@ fn cell_json(b: &Book, c: Option<&umya_spreadsheet::Cell>) -> J {
             }
             json!(f)
         }
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+        raw @ CellRawValue::String(_) => {
             let s = super::xlsx::raw_text(raw);
             if s.is_empty() { J::Null } else { J::String(s.to_string()) }
         }

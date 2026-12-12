@@ -174,7 +174,7 @@ fn read_rule(r: &ConditionalFormattingRule, x14: bool) -> Rule {
         above_average: r.above_average(),
         equal_average: r.equal_average(),
         std_dev: r.std_dev().max(0) as u32,
-        formulas: r.formula_collection().iter().map(|f| f.address_str().trim().to_string()).collect(),
+        formulas: r.formula_collection().iter().map(|f| f.text().trim().to_string()).collect(),
         dxf: r.style().map(style_dxf),
         show_value: true,
         ..Default::default()

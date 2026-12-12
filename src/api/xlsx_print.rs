@@ -761,17 +761,12 @@ impl<'a> Sheet<'a> {
     /// What a name of this sheet (Print_Area, Print_Titles) refers to, as written.
     fn defined(&self, name: &str) -> Option<String> {
         let full = format!("_xlnm.{name}");
-        for d in self.ws.defined_names() {
-            if d.name() == full || d.name() == name {
-                return Some(d.address());
-            }
-        }
-        // Names of the workbook that point at this sheet.
+        // (The names of a sheet are those of the workbook with its place.)
         for d in self.b.wb.defined_names() {
             if (d.name() == full || d.name() == name) && d.has_local_sheet_id() {
                 let idx = d.local_sheet_id() as usize;
                 if self.b.wb.sheet_collection().get(idx).is_some_and(|s| s.name() == self.name) {
-                    return Some(d.address());
+                    return Some(d.text().to_string());
                 }
             }
         }
@@ -1245,17 +1240,17 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
             }
             // A new workbook: the pictures umya-spreadsheet keeps, if any.
             None => {
+                use umya_spreadsheet::structs::drawing::spreadsheet::DrawingAnchor;
                 for img in sh.ws.image_collection() {
                     if !img.has_image() {
                         continue;
                     }
                     let m = |mk: &umya_spreadsheet::structs::drawing::spreadsheet::MarkerType| (mk.col(), mk.col_off() as i64, mk.row(), mk.row_off() as i64);
-                    let mut an = Anchor { from: Some(m(img.from_marker_type())), ..Default::default() };
-                    if let Some(t) = img.to_marker_type() {
-                        an.to = Some(m(t));
-                    } else if let Some(one) = img.one_cell_anchor() {
-                        an.ext = Some((one.extent().cx(), one.extent().cy()));
-                    }
+                    let an = match img {
+                        DrawingAnchor::Two(two) => Anchor { from: Some(m(two.from_marker())), to: Some(m(two.to_marker())), ..Default::default() },
+                        DrawingAnchor::One(one) => Anchor { from: Some(m(one.from_marker())), ext: Some((one.extent().cx(), one.extent().cy())), ..Default::default() },
+                        DrawingAnchor::Absolute(_) => continue,
+                    };
                     let mime = super::xlsx_cellimage::image_mime(img.image_name()).unwrap_or("image/jpeg");
                     let data = base64::engine::general_purpose::STANDARD.encode(img.image_data());
                     objects.push((an, format!("<img alt=\"\" src=\"data:{mime};base64,{data}\""), String::new()));
