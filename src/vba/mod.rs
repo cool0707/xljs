@@ -7,10 +7,9 @@
 //! the "dir" stream that lists the modules, and every module's source,
 //! compressed after the compiled code and stored in the project's code page
 //! (932 for Japanese Excel). What is here is the container around it (the
-//! zip of a workbook, the compound file of an .xls) and the names of the
-//! sheets the document modules belong to.
+//! zip of a workbook, the compound file of an .xls); the sheets the document
+//! modules belong to are spreadsheet-core's (`Worksheet::code_name`).
 
-mod sheets;
 mod text;
 
 use std::collections::HashMap;
@@ -72,7 +71,21 @@ pub fn read(data: &[u8]) -> Result<Option<Project>> {
     }
 }
 
+/// A workbook's project with the sheets its document modules belong to, as
+/// spreadsheet-core reads them (`Worksheet::code_name`). A workbook it does
+/// not read (the binary sheets of an .xlsb) gives the project alone.
 fn read_zip(data: &[u8]) -> Result<Option<Project>> {
+    if let Ok(wb) = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data)) {
+        let Some(bin) = wb.macros_code() else {
+            return Ok(None);
+        };
+        let sheets: HashMap<String, String> = wb
+            .sheet_collection()
+            .iter()
+            .filter_map(|ws| Some((ws.code_name().filter(|c| !c.is_empty())?.to_string(), ws.name().to_string())))
+            .collect();
+        return read_cfb(bin, &sheets);
+    }
     let mut zr = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| err!("vba.unsupported"))?;
     let bin = zr.file_names().find(|n| path_base(n).eq_ignore_ascii_case("vbaProject.bin")).map(str::to_string);
     let Some(bin) = bin else {
@@ -80,8 +93,7 @@ fn read_zip(data: &[u8]) -> Result<Option<Project>> {
     };
     let f = zr.by_name(&bin).map_err(|e| Error::msg(e.to_string()))?;
     let b = crate::zippart::read_file(f).ok_or_else(|| corrupt("vbaProject.bin"))?;
-    let sheets = sheets::sheet_code_names(&mut zr);
-    read_cfb(&b, &sheets)
+    read_cfb(&b, &HashMap::new())
 }
 
 fn path_base(name: &str) -> &str {
