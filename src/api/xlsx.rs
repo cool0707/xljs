@@ -30,10 +30,6 @@ pub struct Book {
     pub closed: bool,
     /// The font of the Normal style (name, size).
     pub default_font: (String, f64),
-    /// The parts of the file with its charts (None for a new workbook).
-    pub charts: Option<super::xlsx_chart::ChartParts>,
-    /// The workbook changed where charts are (Book::parts_changed).
-    pub parts_stale: bool,
     /// The workbook's own table styles (tableStyles in styles.xml) by name.
     pub table_styles: std::collections::HashMap<String, super::xlsx_table::StyleDef>,
     /// The pictures placed in cells (empty for a new workbook).
@@ -64,7 +60,7 @@ impl Book {
         let default_font = wb.default_font().unwrap_or(("Calibri".into(), 11.0));
         let date1904 = wb.date1904();
         let table_styles = super::xlsx_table::custom_styles(&wb);
-        Book { wb, path, date1904, fresh: false, closed: false, default_font, charts: None, parts_stale: false, table_styles, cell_images: Default::default(), calc: Default::default(), touched: Default::default(), shape: Default::default(), areas: Default::default() }
+        Book { wb, path, date1904, fresh: false, closed: false, default_font, table_styles, cell_images: Default::default(), calc: Default::default(), touched: Default::default(), shape: Default::default(), areas: Default::default() }
     }
 
     pub fn sheet(&self, name: &str) -> Result<&Worksheet> {
@@ -108,25 +104,6 @@ impl Book {
         self.touched.get_mut().everything();
     }
 
-    /// The drawings and charts moved (rows and columns inserted or deleted,
-    /// sheets copied or renamed): the parts read for them (charts) are read
-    /// again from the workbook before they are next used (fresh_parts).
-    pub fn parts_changed(&mut self) {
-        if self.charts.as_ref().is_some_and(|c| !c.files.is_empty()) {
-            self.parts_stale = true;
-        }
-    }
-
-    /// Reads the parts of the charts again when they changed.
-    pub fn fresh_parts(&mut self) {
-        if !std::mem::take(&mut self.parts_stale) {
-            return;
-        }
-        if let Ok(data) = self.to_bytes() {
-            self.charts = Some(super::xlsx_chart::ChartParts::collect(&data));
-        }
-    }
-
     /// The workbook as xlsx bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut buf = Cursor::new(Vec::new());
@@ -149,7 +126,6 @@ pub fn open_bytes(data: &[u8], path: String) -> Result<Book> {
     }
     let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data)).map_err(zerr)?;
     let mut b = Book::new(wb, path);
-    b.charts = Some(super::xlsx_chart::ChartParts::collect(data));
     b.cell_images = super::xlsx_cellimage::CellImages::collect(data);
     Ok(b)
 }
@@ -758,7 +734,6 @@ pub(super) fn install(n: &N) {
         let sheet = a.str(1);
         let charts = with_book(h, a, |b| {
             b.sheet(&sheet).map_err(|e| a.throw(&e))?;
-            b.fresh_parts();
             Ok(super::xlsx_chart::sheet_charts(b, &sheet))
         })?;
         a.ret(serde_json::Value::Array(charts).to_string())
@@ -819,7 +794,6 @@ pub(super) fn install(n: &N) {
             if b.fresh && from == "Sheet1" {
                 b.fresh = false;
             }
-            b.parts_changed();
             Ok(())
         })?;
         a.undefined()

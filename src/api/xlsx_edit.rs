@@ -96,7 +96,6 @@ pub(crate) fn edit_lines(b: &mut Book, sheet: &str, lines: Lines) -> Result<()> 
     if lines.insert {
         copy_format(b, &name, &lines)?;
     }
-    b.parts_changed();
     // Excel works the results out again when it opens the file.
     b.wb.calculation_properties_mut().set_full_calc_on_load(true);
     Ok(())
@@ -224,7 +223,6 @@ pub(crate) fn copy_sheet(b: &mut Book, sheet: &str, name: Option<&str>, position
     if b.fresh && sheet == "Sheet1" {
         b.fresh = false;
     }
-    b.parts_changed();
     Ok(name)
 }
 

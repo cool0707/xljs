@@ -4,62 +4,20 @@
 //! cache). The script turns them into a ChartSpec (ExcelChart in
 //! prelude.js).
 //!
-//! The chart parts are read from the xlsx file itself (kept when the
-//! workbook is opened): umya-spreadsheet's model of a chart leaves out
-//! kinds it does not know (stock, surface, the newer chartEx kinds) and
-//! keeps one chart group of each kind.
+//! The chart parts are read as the workbook's model holds them now
+//! (umya-spreadsheet's `SheetDrawing`: the sheet's drawing with the parts it
+//! refers to): every kind, chartEx too, as Excel wrote it.
 
 use std::collections::HashMap;
-use std::io::Cursor;
 
 use serde_json::{Map, Value as J, json};
 use umya_spreadsheet::CellRawValue;
 use umya_spreadsheet::drawingml::anchor::anchor_cells;
 use umya_spreadsheet::drawingml::chart::{AutoColors, DataSource, paint, ref_areas};
+use umya_spreadsheet::drawingml::model::SheetDrawing;
 use umya_spreadsheet::drawingml::package::Package;
 
 use super::xlsx::{Book, date_format_code, format_code, from_serial, parse_ref, style_is_date};
-
-/// The parts of an xlsx file that describe its drawings (charts, shapes,
-/// pictures) and how sheets reach them. Empty when the file has no drawings.
-#[derive(Default, Debug, Clone)]
-pub struct ChartParts {
-    pub(super) files: HashMap<String, Vec<u8>>,
-}
-
-impl ChartParts {
-    pub fn collect(data: &[u8]) -> ChartParts {
-        let mut files = HashMap::new();
-        let Ok(mut zr) = zip::ZipArchive::new(Cursor::new(data)) else { return ChartParts { files } };
-        // Charts, shapes and pictures all live in drawings.
-        if !zr.file_names().any(|n| n.starts_with("xl/drawings/")) {
-            return ChartParts { files };
-        }
-        for i in 0..zr.len() {
-            let Ok(f) = zr.by_index(i) else { continue };
-            let name = f.name().to_string();
-            let keep = name == "xl/workbook.xml"
-                || name == "xl/_rels/workbook.xml.rels"
-                || name.starts_with("xl/worksheets/_rels/")
-                || name.starts_with("xl/drawings/")
-                || name.starts_with("xl/charts/")
-                || name.starts_with("xl/media/")
-                || name.starts_with("xl/theme/");
-            if keep && let Some(b) = crate::zippart::read_file(f) {
-                files.insert(name, b);
-            }
-        }
-        ChartParts { files }
-    }
-}
-
-/// The parts as XML (well-formed only), their relationships, the sheets'
-/// parts and the theme's colors.
-impl Package for ChartParts {
-    fn xml(&self, part: &str) -> Option<Node> {
-        parse(self.files.get(part)?)
-    }
-}
 
 pub(super) use crate::xml::{Node, parse};
 
@@ -362,35 +320,33 @@ fn anchor_range(a: &Node) -> J {
     }
 }
 
+/// The drawing of a sheet as the model has it now, with its parts.
+pub(super) fn sheet_parts(b: &Book, sheet: &str) -> Option<SheetDrawing> {
+    let ws = b.wb.sheet_by_name(sheet).ok()?;
+    ws.has_drawing_object().then(|| SheetDrawing::of(ws, &b.wb.theme_colors()))
+}
+
 /// Calls f with the anchor, the graphic frame, the relationship type and
-/// the part of each chart on a sheet, in the order of its drawing.
-fn each_chart(parts: &ChartParts, sheet: &str, mut f: impl FnMut(&Node, &Node, &str, &str)) {
-    if parts.files.is_empty() {
-        return;
-    }
-    let Some(sheet_part) = parts.sheet_part(sheet) else { return };
-    let mut drawings: Vec<String> =
-        parts.rels(&sheet_part).into_values().filter(|(t, _)| t.ends_with("/drawing")).map(|(_, p)| p).collect();
-    drawings.sort();
-    for d in drawings {
-        let Some(drawing) = parts.xml(&d) else { continue };
-        let rels = parts.rels(&d);
-        for anchor in drawing.children.iter().filter(|c| c.name.ends_with("Anchor")) {
-            let Some(frame) = anchor.find("graphicFrame") else { continue };
-            let Some(data) = frame.find("graphicData") else { continue };
-            let Some(id) = data.children.iter().find(|c| c.name == "chart").and_then(|c| c.attr("id")) else { continue };
-            let Some((kind, part)) = rels.get(id) else { continue };
-            f(anchor, frame, kind, part);
-        }
+/// the part of each chart of a sheet's drawing, in its order.
+fn each_chart(parts: &SheetDrawing, mut f: impl FnMut(&Node, &Node, &str, &str)) {
+    let Some(drawing) = parts.drawing() else { return };
+    let rels = parts.drawing_rels();
+    for anchor in drawing.children.iter().filter(|c| c.name.ends_with("Anchor")) {
+        let Some(frame) = anchor.find("graphicFrame") else { continue };
+        let Some(data) = frame.find("graphicData") else { continue };
+        let Some(id) = data.children.iter().find(|c| c.name == "chart").and_then(|c| c.attr("id")) else { continue };
+        let Some((kind, part)) = rels.get(id) else { continue };
+        f(anchor, frame, kind, part);
     }
 }
 
 /// The charts on a sheet, in the order of its drawing.
 pub fn sheet_charts(b: &Book, sheet: &str) -> Vec<J> {
     let mut out = Vec::new();
-    let Some(parts) = &b.charts else { return out };
+    let Some(parts) = sheet_parts(b, sheet) else { return out };
+    let parts = &parts;
     let theme = parts.theme_colors();
-    each_chart(parts, sheet, |anchor, frame, kind, part| {
+    each_chart(parts, |anchor, frame, kind, part| {
         let Some(root) = parts.xml(part) else { return };
         let mut o = if kind.ends_with("/chartEx") {
             let mut m = Map::new();

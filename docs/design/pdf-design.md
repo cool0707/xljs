@@ -129,8 +129,8 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 
 ### 図形・テキストボックス・画像（`src/api/xlsx_shape.rs`）
 
-ブックを開いたときに描画の部品（`xl/drawings/*`、`xl/media/*`、テーマ。`ChartParts`）を保持しておき、描画の XML を順に読む。
-spreadsheet-core の図形のモデルは一部しか持たないので使わない（新しいブックは描画の部品がないので、spreadsheet-core の画像だけを置く）。
+シートの描画を、いまのモデルのまま spreadsheet-core の `SheetDrawing`（描画の XML と、それが指す部品＝画像・グラフ・SmartArt の中身を名前で引けるもの。ブックを書き出さずに作る）で受け取り、描画の XML を順に読む。
+スクリプトが足した画像・行や列の挿入で動いた図形も、そのときのモデルのとおりに出る。
 XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
 
 | 要素 | 描き方 |

@@ -1222,39 +1222,19 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
         let setup = setup_of(&sh, o)?;
         // The drawing's objects as (anchor, opening tag, content), later ones on top.
         let mut objects: Vec<(Anchor, String, String)> = Vec::new();
-        match super::xlsx_shape::sheet_drawing(b, name, &ids, &|an| sh.anchor_rect(an).map(|r| (r.2, r.3))) {
-            Some(drawn) => {
-                for d in drawn {
-                    match d.drawn {
-                        super::xlsx_shape::Drawn::Chart(i) => {
-                            if o.charts == Some(false) {
-                                continue;
-                            }
-                            let k = charts.len();
-                            charts.push(ChartRef { sheet: name.clone(), index: i });
-                            objects.push((d.anchor, format!("<div class=\"xljs-print-chart\" data-chart=\"{k}\""), String::new()));
-                        }
-                        super::xlsx_shape::Drawn::Html(h) => objects.push((d.anchor, "<div class=\"xljs-print-shape\"".into(), h)),
-                    }
-                }
-            }
-            // A new workbook: the pictures umya-spreadsheet keeps, if any.
-            None => {
-                use umya_spreadsheet::structs::drawing::spreadsheet::DrawingAnchor;
-                for img in sh.ws.image_collection() {
-                    if !img.has_image() {
+        // (Every object of the sheet as the model has it: those of the file and those a script added.)
+        let drawn = super::xlsx_shape::sheet_drawing(b, name, &ids, &|an| sh.anchor_rect(an).map(|r| (r.2, r.3))).unwrap_or_default();
+        for d in drawn {
+            match d.drawn {
+                super::xlsx_shape::Drawn::Chart(i) => {
+                    if o.charts == Some(false) {
                         continue;
                     }
-                    let m = |mk: &umya_spreadsheet::structs::drawing::spreadsheet::MarkerType| (mk.col(), mk.col_off() as i64, mk.row(), mk.row_off() as i64);
-                    let an = match img {
-                        DrawingAnchor::Two(two) => Anchor { from: Some(m(two.from_marker())), to: Some(m(two.to_marker())), ..Default::default() },
-                        DrawingAnchor::One(one) => Anchor { from: Some(m(one.from_marker())), ext: Some((one.extent().cx(), one.extent().cy())), ..Default::default() },
-                        DrawingAnchor::Absolute(_) => continue,
-                    };
-                    let mime = super::xlsx_cellimage::image_mime(img.image_name()).unwrap_or("image/jpeg");
-                    let data = base64::engine::general_purpose::STANDARD.encode(img.image_data());
-                    objects.push((an, format!("<img alt=\"\" src=\"data:{mime};base64,{data}\""), String::new()));
+                    let k = charts.len();
+                    charts.push(ChartRef { sheet: name.clone(), index: i });
+                    objects.push((d.anchor, format!("<div class=\"xljs-print-chart\" data-chart=\"{k}\""), String::new()));
                 }
+                super::xlsx_shape::Drawn::Html(h) => objects.push((d.anchor, "<div class=\"xljs-print-shape\"".into(), h)),
             }
         }
         let all_anchors: Vec<Anchor> = objects.iter().map(|(a, _, _)| a.clone()).collect();
@@ -2670,7 +2650,6 @@ pub(super) fn install(n: &super::N) {
             // The pages show what the formulas give now, not what was saved
             // before the script wrote its values.
             super::xlsx_calc::refresh(b);
-            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
         a.ret(serde_json::json!({ "html": out.html, "charts": out.charts, "pages": out.pages, "total": out.total, "papers": out.papers }).to_string())
@@ -2687,7 +2666,6 @@ pub(super) fn install(n: &super::N) {
         o.layout_only = true;
         let out = super::xlsx::with_book(h, a, |b| {
             super::xlsx_calc::refresh(b);
-            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
         a.ret(serde_json::to_string(&out.sheets).map_err(|e| a.throw(&crate::Error::from(e)))?)

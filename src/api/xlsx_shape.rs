@@ -14,10 +14,11 @@ use umya_spreadsheet::drawingml::EMU_PT;
 use umya_spreadsheet::drawingml::anchor::{Anchor, Xfrm, anchor_of, xfrm};
 use umya_spreadsheet::drawingml::color::{alpha_of, color_of, fill_color, style_ref};
 use umya_spreadsheet::drawingml::geometry as geom;
+use umya_spreadsheet::drawingml::model::SheetDrawing;
 use umya_spreadsheet::drawingml::package::Package;
 
 use super::xlsx::Book;
-use super::xlsx_chart::{ChartParts, Node};
+use super::xlsx_chart::Node;
 use super::xlsx_print::{esc, font_family, n};
 
 /// One object of a sheet's drawing.
@@ -35,7 +36,7 @@ pub struct DrawObj {
 
 /// What drawing a shape needs.
 struct Ctx<'a> {
-    parts: &'a ChartParts,
+    parts: &'a SheetDrawing,
     rels: HashMap<String, (String, String)>,
     theme: HashMap<String, String>,
     font: (String, f64),
@@ -43,23 +44,16 @@ struct Ctx<'a> {
 }
 
 /// The objects of a sheet's drawing in drawing order (later ones on top),
-/// or None when the workbook has no drawing parts (a new workbook).
+/// as the model has them now; None when the sheet has no drawing.
 ///
 /// size gives the size (pt) of an anchor's box on the sheet.
 pub fn sheet_drawing(b: &Book, sheet: &str, ids: &std::cell::Cell<usize>, size: &dyn Fn(&Anchor) -> Option<(f64, f64)>) -> Option<Vec<DrawObj>> {
-    let parts = b.charts.as_ref()?;
-    if parts.files.is_empty() {
-        return None;
-    }
+    let parts = &super::xlsx_chart::sheet_parts(b, sheet)?;
     let mut out = Vec::new();
-    let Some(sheet_part) = parts.sheet_part(sheet) else { return Some(out) };
-    let mut drawings: Vec<String> = parts.rels(&sheet_part).into_values().filter(|(t, _)| t.ends_with("/drawing")).map(|(_, p)| p).collect();
-    drawings.sort();
     let theme = parts.theme_colors();
     let mut chart = 0;
-    for d in drawings {
-        let Some(drawing) = parts.xml(&d) else { continue };
-        let ctx = Ctx { parts, rels: parts.rels(&d), theme: theme.clone(), font: b.default_font.clone(), ids };
+    if let Some(drawing) = parts.drawing() {
+        let ctx = Ctx { parts, rels: parts.drawing_rels(), theme, font: b.default_font.clone(), ids };
         for a in drawing.children.iter().filter(|c| c.name.ends_with("Anchor")) {
             // Charts in the order of sheet_charts (xlsx_chart::each_chart).
             if let Some(frame) = a.find("graphicFrame")
@@ -152,7 +146,7 @@ fn picture_html(ctx: &Ctx, pic: &Node, x: &Xfrm) -> String {
     let found = |b: Option<&Node>| {
         let id = b?.attr("embed")?;
         let (_, part) = ctx.rels.get(id)?;
-        Some((part, ctx.parts.files.get(part)?))
+        Some((part, ctx.parts.bytes(part)?))
     };
     let Some((part, data)) = found(blip.and_then(|b| b.find("svgBlip"))).or_else(|| found(blip)) else { return String::new() };
     let Some(mime) = super::xlsx_cellimage::image_mime(part) else { return String::new() };
@@ -161,7 +155,7 @@ fn picture_html(ctx: &Ctx, pic: &Node, x: &Xfrm) -> String {
         svg = svg_stretched(data);
         svg.as_slice()
     } else {
-        data.as_slice()
+        data
     };
     let flip = if x.flip_h || x.flip_v { format!("transform:scale({},{});", if x.flip_h { -1 } else { 1 }, if x.flip_v { -1 } else { 1 }) } else { String::new() };
     format!(
@@ -617,11 +611,9 @@ mod tests {
     #[test]
     fn svg_picture() {
         let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20px" height="10"><rect width="20" height="10"/></svg>"#;
-        let files = HashMap::from([
-            ("xl/media/image1.png".to_string(), b"PNG".to_vec()),
-            ("xl/media/image2.svg".to_string(), svg.to_vec()),
-        ]);
-        let parts = ChartParts { files };
+        let mut parts = SheetDrawing::default();
+        parts.add_part("xl/media/image1.png", b"PNG".to_vec());
+        parts.add_part("xl/media/image2.svg", svg.to_vec());
         let ids = std::cell::Cell::new(0);
         let rels = HashMap::from([
             ("rId1".to_string(), ("image".to_string(), "xl/media/image1.png".to_string())),
