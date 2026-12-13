@@ -152,12 +152,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
-name = "byteorder"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
-
-[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -563,7 +557,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-calc"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-core",
  "gridcraft-formula",
@@ -576,7 +570,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-core"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "chrono",
  "js-sys",
@@ -587,7 +581,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-formula"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-core",
  "serde",
@@ -597,7 +591,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-functions"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-core",
  "regex",
@@ -606,7 +600,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-model"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-core",
  "gridcraft-formula",
@@ -615,7 +609,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-numfmt"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-core",
 ]
@@ -623,7 +617,7 @@ dependencies = [
 [[package]]
 name = "gridcraft-xlsx-formulas"
 version = "0.20.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-calc",
  "gridcraft-core",
@@ -1866,7 +1860,7 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 [[package]]
 name = "spreadsheet-calc"
 version = "0.1.0"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "gridcraft-calc",
  "gridcraft-core",
@@ -2077,11 +2071,10 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "umya-spreadsheet"
 version = "3.1.1"
-source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#f0e2e212ee131f01e759d4dca9407b1b8deaf714"
+source = "git+https://github.com/cool0707/spreadsheet-core?branch=main#539ac6d1ee9757f26a3a618cf4ff385d7930d52f"
 dependencies = [
  "aes",
  "base64 0.22.1",
- "byteorder",
  "cbc",
  "cfb",
  "encoding_rs",
