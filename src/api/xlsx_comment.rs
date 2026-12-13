@@ -117,13 +117,17 @@ fn threads(b: &Book, ws: &Worksheet, only: Option<(u32, u32)>) -> Json {
 
 /// The workbook's default font and whether its notes are in Japanese Excel's
 /// note font: what a new note is written with.
-fn note_look(b: &Book) -> (umya_spreadsheet::metrics::FontMetrics, bool) {
-    (b.wb.font_metrics(), b.wb.japanese_notes())
+fn note_look(b: &Book) -> NoteLook {
+    (b.wb.font_metrics(), b.wb.japanese_notes(), b.wb.new_vml_block())
 }
+
+/// The default font of the workbook, whether its notes are in the note font of Japanese
+/// Excel, and the block of shape numbers of a VML drawing made for a sheet ([`note_look`]).
+type NoteLook = (umya_spreadsheet::metrics::FontMetrics, bool, u32);
 
 /// Writes the note in place of the thread `root` again (or removes it when
 /// the thread is gone), as Excel writes it (`look`: [`note_look`]).
-fn sync_fallback(ws: &mut Worksheet, root: &str, look: (umya_spreadsheet::metrics::FontMetrics, bool)) {
+fn sync_fallback(ws: &mut Worksheet, root: &str, look: NoteLook) {
     let list = ws.threaded_comments();
     let Some(first) = list.iter().find(|c| c.id() == root) else {
         ws.comments_mut().retain(|c| !(c.uid() == root || c.author() == fallback_author(root)));
@@ -134,7 +138,7 @@ fn sync_fallback(ws: &mut Worksheet, root: &str, look: (umya_spreadsheet::metric
     for r in list.iter().filter(|c| c.parent_id() == root) {
         text.push_str(&format!("\n{}\n{}", t!("xlsx.comment.fallbackReply"), r.text()));
     }
-    let (font, japanese) = look;
+    let (font, japanese, block) = look;
     match ws.comments().iter().position(|c| c.uid() == root || c.author() == fallback_author(root)) {
         Some(i) => {
             ws.comments_mut()[i].set_note_text(&text, japanese);
@@ -143,7 +147,7 @@ fn sync_fallback(ws: &mut Worksheet, root: &str, look: (umya_spreadsheet::metric
             let sizes = umya_spreadsheet::drawingml::sizes::Sizes::of(ws, font);
             let mut c = Comment::new_note((col, row), &text, &fallback_author(root), japanese, &sizes);
             c.set_uid(root);
-            ws.comments_mut().push(c);
+            ws.add_note(c, block);
         }
     }
 }
@@ -230,8 +234,8 @@ fn set_note(b: &mut Book, sheet: &str, r: &str, text: Option<String>, name: &str
         None if thread => return Ok(()),
         _ => {}
     }
-    let (font, japanese) = note_look(b);
-    b.layout_mut(sheet)?.put_note((col, row), text.as_deref(), name, font, japanese);
+    let (font, japanese, block) = note_look(b);
+    b.layout_mut(sheet)?.put_note((col, row), text.as_deref(), name, font, japanese, block);
     Ok(())
 }
 
