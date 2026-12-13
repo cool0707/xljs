@@ -1,7 +1,7 @@
 //! Descriptions of the input rules (data validation) and the conditional
 //! formats of a sheet, and of the formats (dxf) and colors they use.
 
-use crate::xml::Node;
+use crate::xml::Element;
 use crate::t;
 
 /// The colors of the workbook's theme (lt1, dk1, lt2, dk2, accent1-6,
@@ -9,13 +9,12 @@ use crate::t;
 pub(crate) type Theme = Vec<String>;
 
 /// Reads the color scheme of theme1.xml.
-pub(crate) fn theme(n: &Node) -> Theme {
-    let mut found = Vec::new();
-    n.find_all("clrScheme", &mut found);
+pub(crate) fn theme(n: Element<'_>) -> Theme {
+    let found = n.find_all("clrScheme");
     let Some(s) = found.first() else { return Vec::new() };
     let rgb = |name: &str| -> String {
-        let Some(e) = s.child(name).and_then(|e| e.children.first()) else { return String::new() };
-        match e.name.as_str() {
+        let Some(e) = s.child(name).and_then(|e| e.elements().next()) else { return String::new() };
+        match e.name() {
             "srgbClr" => e.attr("val").unwrap_or("").to_string(),
             "sysClr" => e.attr("lastClr").unwrap_or("").to_string(),
             _ => String::new(),
@@ -38,7 +37,7 @@ const PALETTE: [&str; 64] = [
 
 /// A color element (rgb, theme with tint, indexed, auto) as #RRGGBB, or
 /// as Excel names it when it cannot be resolved.
-pub(crate) fn color(n: &Node, theme: &Theme) -> String {
+pub(crate) fn color(n: Element<'_>, theme: &Theme) -> String {
     if n.flag("auto", false) {
         return t!("book.color.auto");
     }
@@ -111,10 +110,10 @@ fn tinted(rgb: &str, tint: f64) -> String {
 
 /// What a format (dxf) changes: bold, colors, fill, borders, number
 /// format.
-pub(crate) fn dxf(n: &Node, theme: &Theme) -> String {
+pub(crate) fn dxf(n: Element<'_>, theme: &Theme) -> String {
     let sep = t!("vba.separator");
     let mut parts = Vec::new();
-    let on = |e: Option<&Node>| e.is_some_and(|e| !matches!(e.attr("val"), Some("0" | "false")));
+    let on = |e: Option<Element<'_>>| e.is_some_and(|e| !matches!(e.attr("val"), Some("0" | "false")));
     if let Some(f) = n.child("font") {
         if on(f.child("b")) {
             parts.push(t!("book.fmt.bold"));
@@ -213,7 +212,7 @@ fn time_text(v: f64) -> String {
 
 /// Describes an input rule (dataValidation, with its formulas through
 /// fmt).
-pub(crate) fn validation(n: &Node, fmt: Fmt, date1904: bool) -> String {
+pub(crate) fn validation(n: Element<'_>, fmt: Fmt, date1904: bool) -> String {
     let sep = t!("vba.separator");
     let kind = n.attr("type").unwrap_or("none");
     let formula = |name: &str| n.child(name).map(|f| f.all_text()).filter(|s| !s.is_empty());
@@ -297,7 +296,7 @@ pub(crate) fn validation(n: &Node, fmt: Fmt, date1904: bool) -> String {
 }
 
 /// A threshold of a color scale, a data bar or an icon set.
-fn cfvo(n: &Node, fmt: Fmt) -> String {
+fn cfvo(n: Element<'_>, fmt: Fmt) -> String {
     let val = n.attr("val").map(str::to_string).or_else(|| n.child("f").map(|f| f.all_text())).unwrap_or_default();
     let num = |v: &str| if v.parse::<f64>().is_ok() { v.to_string() } else { fmt(v) };
     let s = match n.attr("type").unwrap_or("") {
@@ -314,9 +313,9 @@ fn cfvo(n: &Node, fmt: Fmt) -> String {
 
 /// Describes a conditional format (cfRule, with its formulas through fmt
 /// and dxfs: the formats of styles.xml).
-pub(crate) fn conditional(n: &Node, fmt: Fmt, dxfs: &[Node], theme: &Theme) -> String {
+pub(crate) fn conditional(n: Element<'_>, fmt: Fmt, dxfs: &[Element<'_>], theme: &Theme) -> String {
     let sep = t!("vba.separator");
-    let formulas: Vec<String> = n.children.iter().filter(|c| c.name == "formula" || c.name == "f").map(|c| c.all_text()).collect();
+    let formulas: Vec<String> = n.elements().filter(|c| c.name() == "formula" || c.name() == "f").map(|c| c.all_text()).collect();
     let f = |i: usize| match formulas.get(i) {
         Some(s) if s.trim().parse::<f64>().is_ok() => s.trim().to_string(),
         Some(s) => fmt(s),
@@ -397,7 +396,7 @@ pub(crate) fn conditional(n: &Node, fmt: Fmt, dxfs: &[Node], theme: &Theme) -> S
     };
     // The format: by its index in styles.xml or inline (x14).
     let format = match n.attr("dxfId").and_then(|i| i.parse::<usize>().ok()) {
-        Some(i) => dxfs.get(i).map(|d| dxf(d, theme)).unwrap_or_default(),
+        Some(i) => dxfs.get(i).map(|d| dxf(*d, theme)).unwrap_or_default(),
         None => n.child("dxf").map(|d| dxf(d, theme)).unwrap_or_default(),
     };
     if !format.is_empty() {

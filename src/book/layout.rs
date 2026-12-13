@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use super::columns::{Cell, Ctx, Grid, Key, MIN_ROWS, Table, kind, one_line};
 use super::formula::{MAX_COL, Rect};
 use super::Sheet;
-use crate::xml::Node;
+use crate::xml::Element;
 
 /// The empty cells kept of a sheet for their look.
 pub(super) const MAX_BLANKS: usize = 1_000_000;
@@ -64,23 +64,23 @@ impl Xf {
 }
 
 /// The look of the cell styles of a workbook (styles.xml).
-pub(super) fn xfs(styles: &Node) -> Vec<Xf> {
+pub(super) fn xfs(styles: Element<'_>) -> Vec<Xf> {
     let mut ids: HashMap<String, u32> = HashMap::new();
-    let mut fill = |f: &Node| -> u32 {
-        let Some(p) = f.children.first() else { return 0 };
-        let key = if p.name == "patternFill" {
+    let mut fill = |f: Element<'_>| -> u32 {
+        let Some(p) = f.elements().next() else { return 0 };
+        let key = if p.name() == "patternFill" {
             match p.attr("patternType") {
                 None | Some("none") => return 0,
-                Some(t) => format!("{t} {:?}", p.child("fgColor").map(|c| &c.attrs)),
+                Some(t) => format!("{t} {:?}", p.child("fgColor").map(|c| c.attrs().collect::<Vec<_>>())),
             }
         } else {
-            format!("{} {:?}", p.name, p.attrs)
+            format!("{} {:?}", p.name(), p.attrs().collect::<Vec<_>>())
         };
         let next = ids.len() as u32 + 1;
         *ids.entry(key).or_insert(next)
     };
     let fills: Vec<u32> = styles.child("fills").map(|n| n.children("fill").map(&mut fill).collect()).unwrap_or_default();
-    let side = |b: &Node, name: &str| b.child(name).and_then(|s| s.attr("style")).is_some_and(|s| s != "none");
+    let side = |b: Element<'_>, name: &str| b.child(name).and_then(|s| s.attr("style")).is_some_and(|s| s != "none");
     let borders: Vec<[bool; 4]> = styles
         .child("borders")
         .map(|n| n.children("border").map(|b| [side(b, "top"), side(b, "bottom"), side(b, "left") || side(b, "start"), side(b, "right") || side(b, "end")]).collect())

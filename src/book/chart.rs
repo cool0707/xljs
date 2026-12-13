@@ -3,7 +3,7 @@
 //! chart parts (c:chartSpace, and cx:chartSpace of the newer kinds).
 
 use super::code;
-use crate::xml::Node;
+use crate::xml::{Element, Tree};
 use crate::t;
 
 /// A chart as read: where it is and its part.
@@ -15,34 +15,30 @@ pub(crate) struct Chart {
     /// whether its end is known; empty on a chart sheet.
     pub range: String,
     pub sized: bool,
-    pub root: Node,
+    /// Its part (`c:chartSpace` or `cx:chartSpace`).
+    pub tree: Tree,
     /// A chart of the newer kinds (chartEx: waterfall, treemap, ...).
     pub ex: bool,
 }
 
 /// The rich text or the text of a title or a series name (c:tx), quoted,
 /// or the reference it is taken from (after a space).
-fn tx_text(tx: &Node) -> String {
-    let mut rich = Vec::new();
-    tx.find_all("rich", &mut rich);
+fn tx_text(tx: Element<'_>) -> String {
+    let rich = tx.find_all("rich");
     if let Some(r) = rich.first() {
-        let mut ps = Vec::new();
-        r.find_all("p", &mut ps);
+        let ps = r.find_all("p");
         let lines: Vec<String> = ps
             .iter()
             .map(|p| {
-                let mut ts = Vec::new();
-                p.find_all("t", &mut ts);
+                let ts = p.find_all("t");
                 ts.iter().map(|t| t.all_text()).collect::<String>()
             })
             .filter(|s| !s.is_empty())
             .collect();
         return t!("book.quote", lines.join(" "));
     }
-    let mut fs = Vec::new();
-    tx.find_all("f", &mut fs);
-    let mut vs = Vec::new();
-    tx.find_all("v", &mut vs);
+    let fs = tx.find_all("f");
+    let vs = tx.find_all("v");
     let cached = vs.first().map(|v| v.all_text()).filter(|s| !s.is_empty());
     match (fs.first().map(|f| f.all_text()), cached) {
         (Some(f), Some(v)) => format!("{}（{}）", t!("book.quote", v), code(&format!("={f}"))),
@@ -54,32 +50,30 @@ fn tx_text(tx: &Node) -> String {
 
 /// The data of a series (c:cat, c:val, ...): the reference, or the values
 /// written in the chart.
-fn data(n: &Node) -> String {
-    let mut fs = Vec::new();
-    n.find_all("f", &mut fs);
+fn data(n: Element<'_>) -> String {
+    let fs = n.find_all("f");
     if let Some(f) = fs.first() {
         return code(&format!("={}", f.all_text().trim()));
     }
-    let mut vs = Vec::new();
-    n.find_all("v", &mut vs);
+    let vs = n.find_all("v");
     let vals: Vec<String> = vs.iter().map(|v| v.all_text()).collect();
     format!("{{{}}}", vals.join(", "))
 }
 
-fn val<'a>(n: &'a Node, name: &str) -> Option<&'a str> {
+fn val<'a>(n: Element<'a>, name: &str) -> Option<&'a str> {
     n.child(name).and_then(|c| c.attr("val"))
 }
 
 /// The kind of a chart group (barChart, lineChart, ...) as Excel names it.
-fn kind(g: &Node) -> String {
-    let three = g.name.contains("3D");
+fn kind(g: Element<'_>) -> String {
+    let three = g.name().contains("3D");
     let grouping = val(g, "grouping").unwrap_or("standard");
     let stacked = |base: &str| match grouping {
         "stacked" => t!("book.chart.stacked", base),
         "percentStacked" => t!("book.chart.percentStacked", base),
         _ => base.to_string(),
     };
-    let s = match g.name.trim_end_matches("3DChart").trim_end_matches("Chart") {
+    let s = match g.name().trim_end_matches("3DChart").trim_end_matches("Chart") {
         "bar" => {
             let base = if val(g, "barDir") == Some("bar") { t!("book.chart.bar") } else { t!("book.chart.column") };
             match grouping {
@@ -129,7 +123,7 @@ const GROUPS: &[&str] = &[
 ];
 
 /// What the data labels show (c:dLbls), "" for none.
-fn labels(n: &Node) -> String {
+fn labels(n: Element<'_>) -> String {
     let Some(d) = n.child("dLbls") else { return String::new() };
     let on = |k: &str| val(d, k).is_some_and(|v| v == "1" || v == "true");
     let parts: Vec<String> = [("showVal", "book.chart.lblVal"), ("showPercent", "book.chart.lblPercent"), ("showCatName", "book.chart.lblCat"), ("showSerName", "book.chart.lblSer")]
@@ -141,21 +135,22 @@ fn labels(n: &Node) -> String {
 }
 
 /// The axis with the id.
-fn axis<'a>(plot: &'a Node, id: &str) -> Option<&'a Node> {
-    plot.children.iter().find(|a| matches!(a.name.as_str(), "catAx" | "valAx" | "dateAx" | "serAx") && val(a, "axId") == Some(id))
+fn axis<'a>(plot: Element<'a>, id: &str) -> Option<Element<'a>> {
+    plot.elements().find(|a| matches!(a.name(), "catAx" | "valAx" | "dateAx" | "serAx") && val(*a, "axId") == Some(id))
 }
 
 /// The lines describing a chart (without its heading).
 pub(crate) fn describe(c: &Chart) -> Vec<String> {
     if c.ex {
-        return describe_ex(&c.root);
+        return c.tree.top().map(describe_ex).unwrap_or_default();
     }
     let sep = t!("vba.separator");
     let mut out = Vec::new();
-    let Some(chart) = c.root.child("chart") else { return out };
+    let Some(root) = c.tree.top() else { return out };
+    let Some(chart) = root.child("chart") else { return out };
     let Some(plot) = chart.child("plotArea") else { return out };
-    let groups: Vec<&Node> = plot.children.iter().filter(|g| GROUPS.contains(&g.name.as_str())).collect();
-    let kinds: Vec<String> = groups.iter().map(|g| kind(g)).collect();
+    let groups: Vec<Element<'_>> = plot.elements().filter(|g| GROUPS.contains(&g.name())).collect();
+    let kinds: Vec<String> = groups.iter().map(|g| kind(*g)).collect();
     let mut uniq: Vec<String> = Vec::new();
     for k in &kinds {
         if !uniq.contains(k) {
@@ -163,7 +158,7 @@ pub(crate) fn describe(c: &Chart) -> Vec<String> {
         }
     }
     out.push(t!("book.chart.kind", uniq.join(&sep)));
-    if let Some(p) = c.root.child("pivotSource").and_then(|p| p.child("name")) {
+    if let Some(p) = root.child("pivotSource").and_then(|p| p.child("name")) {
         out.push(t!("book.chart.pivot", p.all_text()));
     }
     if let Some(title) = chart.child("title")
@@ -176,12 +171,12 @@ pub(crate) fn describe(c: &Chart) -> Vec<String> {
     let primary: Vec<&str> = groups.first().map(|g| g.children("axId").filter_map(|a| a.attr("val")).collect()).unwrap_or_default();
     let mut axis_names: Vec<(String, String)> = Vec::new();
     for g in &groups {
-        let horizontal_bars = val(g, "barDir") == Some("bar");
+        let horizontal_bars = val(*g, "barDir") == Some("bar");
         for (i, id) in g.children("axId").filter_map(|a| a.attr("val")).enumerate() {
             if axis_names.iter().any(|(x, _)| x == id) {
                 continue;
             }
-            let value_axis = axis(plot, id).is_some_and(|a| a.name == "valAx");
+            let value_axis = axis(plot, id).is_some_and(|a| a.name() == "valAx");
             let role = if value_axis { t!("book.chart.valueRole") } else { t!("book.chart.catRole") };
             let name = match (i, horizontal_bars) {
                 (0, false) | (1, true) => t!("book.chart.hAxis", role),
@@ -194,7 +189,7 @@ pub(crate) fn describe(c: &Chart) -> Vec<String> {
     }
     for (gi, g) in groups.iter().enumerate() {
         let secondary = g.children("axId").any(|a| a.attr("val").is_some_and(|v| !primary.contains(&v)));
-        let group_labels = labels(g);
+        let group_labels = labels(*g);
         for s in g.children("ser") {
             let name = s.child("tx").map(tx_text).filter(|n| !n.is_empty()).unwrap_or_else(|| t!("book.chart.noName"));
             let mut notes = Vec::new();
@@ -284,11 +279,10 @@ pub(crate) fn describe(c: &Chart) -> Vec<String> {
 }
 
 /// The lines of a chart of the newer kinds (cx:chartSpace).
-fn describe_ex(root: &Node) -> Vec<String> {
+fn describe_ex(root: Element<'_>) -> Vec<String> {
     let sep = t!("vba.separator");
     let mut out = Vec::new();
-    let mut series = Vec::new();
-    root.find_all("series", &mut series);
+    let series = root.find_all("series");
     let mut kinds: Vec<String> = Vec::new();
     for s in &series {
         let k = ex_kind(s.attr("layoutId").unwrap_or(""));
@@ -297,22 +291,18 @@ fn describe_ex(root: &Node) -> Vec<String> {
         }
     }
     out.push(t!("book.chart.kind", kinds.join(&sep)));
-    let mut titles = Vec::new();
-    if let Some(chart) = root.child("chart") {
-        chart.find_all("title", &mut titles);
-    }
+    let titles = root.child("chart").map(|c| c.find_all("title")).unwrap_or_default();
     if let Some(title) = titles.first() {
         let text = title.child("tx").map(tx_text).unwrap_or_default();
         out.push(t!("book.chart.title", if text.is_empty() { t!("book.chart.autoTitle") } else { text }));
     }
-    let mut datas = Vec::new();
-    root.find_all("data", &mut datas);
+    let datas = root.find_all("data");
     for s in &series {
         let name = s.child("tx").map(tx_text).filter(|n| !n.is_empty()).unwrap_or_else(|| t!("book.chart.noName"));
         let id = s.child("dataId").and_then(|d| d.attr("val")).unwrap_or("0");
         let mut parts = Vec::new();
         if let Some(d) = datas.iter().find(|d| d.attr("id") == Some(id)) {
-            for dim in d.children.iter().filter(|c| c.name == "numDim" || c.name == "strDim") {
+            for dim in d.elements().filter(|c| c.name() == "numDim" || c.name() == "strDim") {
                 let key = match dim.attr("type").unwrap_or("") {
                     "cat" => "book.chart.cat",
                     "x" => "book.chart.x",

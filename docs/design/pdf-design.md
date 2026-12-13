@@ -131,7 +131,7 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 
 シートの描画を、いまのモデルのまま spreadsheet-core の `SheetDrawing`（描画の XML と、それが指す部品＝画像・グラフ・SmartArt の中身を名前で引けるもの。ブックを書き出さずに作る）で受け取り、描画の XML を順に読む。
 スクリプトが足した画像・行や列の挿入で動いた図形も、そのときのモデルのとおりに出る。
-XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
+XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `tree`（`Element`）・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
 
 | 要素 | 描き方 |
 |---|---|
@@ -443,8 +443,9 @@ spreadsheet-core の README、保存で落ちるものは `docs/design/save-fide
 - **モデルから読めるようにしたもの**: xljs がファイルを開き直して読んでいたもの・保存後に書き換えていたもの
   （標準のフォント `Workbook::default_font` / `set_default_font`、テーブルスタイル `table_styles` / `differential_format`、ページ設定の
   `has_fit_to_width`・`black_and_white`・`page_order`、印刷の枠線 `PrintOptions::grid_lines`、`date1904`）。RAS も同じものを使う。
-- **描画を読む部品（xljs と RAS が共用）**: 描画・グラフ・VML・テーマなどの部品を読む小さな XML の木 `xml_tree`（`Node`。深さ 256 より下は捨てる。
-  `parse` は整形式のみ、`parse_partial` は読めたところまで、`parse_lenient` は終了タグを開始タグと照らさない＝VML 用）と、それを読む `drawingml`:
+- **描画を読む部品（xljs と RAS が共用）**: 描画・グラフ・VML・テーマなどの部品は、保存にも使う XML の木 `tree::Tree` で読み、
+  局所名で見る `Element` で読む（深さ 256 より下は捨てる。`Tree::read` は整形式のみ、`Tree::read_partial` は読めたところまで、`Tree::read_lenient` は
+  終了タグを開始タグと照らさない＝VML 用。2026-12-13 までは別の小さな木 `xml_tree` だった）。それを読むのが `drawingml`:
   図形の形（`geometry`。既定の形・ワードアートの文字の変形・フリーフォーム → SVG のパス。定義は `src/drawingml/presets.zip`、`tools/preset-shapes/make.py` で作る）、
   色（`color`。テーマ・修飾・塗り・図形のスタイル）、アンカーと変形（`anchor`）、グラフの自動の色・`c:spPr` の色・系列の参照とキャッシュ（`chart`）、
   部品のリレーション（`package`。プログラムは `Package::xml` だけを実装する）、シートのフォームコントロールと ActiveX コントロール

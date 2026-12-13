@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use super::formula::{self, Rect};
 use super::layout;
 use super::{Sheet, Workbook, code};
-use crate::xml::Node;
+use crate::xml::Element;
 use crate::api::xlsx::{builtin_date_fmt, date_format_code, from_serial};
 use crate::t;
 
@@ -61,7 +61,7 @@ pub(super) struct Table {
 }
 
 /// Reads an Excel table's part.
-pub(super) fn table(n: &Node) -> Option<Table> {
+pub(super) fn table(n: Element<'_>) -> Option<Table> {
     let rect = formula::parse_range(n.attr("ref")?)?;
     let num = |k: &str, d: u32| n.attr(k).and_then(|v| v.parse().ok()).unwrap_or(d);
     Some(Table {
@@ -75,10 +75,10 @@ pub(super) fn table(n: &Node) -> Option<Table> {
 
 /// The text of a string item (a shared string, an inline string): its
 /// runs without the phonetic guides.
-pub(super) fn rich_text(n: &Node) -> String {
+pub(super) fn rich_text(n: Element<'_>) -> String {
     let mut s = String::new();
-    for c in &n.children {
-        match c.name.as_str() {
+    for c in n.elements() {
+        match c.name() {
             "t" => s.push_str(&c.all_text()),
             "r" => {
                 if let Some(t) = c.child("t") {
@@ -93,7 +93,7 @@ pub(super) fn rich_text(n: &Node) -> String {
 
 /// The cell read from its element; None when it has neither a value nor
 /// a formula.
-pub(super) fn cell(c: &Node, col: u32, row: u32) -> Option<Cell> {
+pub(super) fn cell(c: Element<'_>, col: u32, row: u32) -> Option<Cell> {
     let formula = c.child("f").is_some();
     let v = c.child("v").map(|v| v.all_text());
     let val = match c.attr("t").unwrap_or("n") {

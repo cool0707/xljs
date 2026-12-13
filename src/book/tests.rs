@@ -96,7 +96,7 @@ fn unreadable() {
 #[test]
 fn charts() {
     let _l = lock_lang("ja");
-    let c = |xml: &str, ex: bool| chart::Chart { name: "グラフ 2".into(), range: "B2:H15".into(), sized: true, root: xml::parse(xml.as_bytes()).unwrap(), ex };
+    let c = |xml: &str, ex: bool| chart::Chart { name: "グラフ 2".into(), range: "B2:H15".into(), sized: true, tree: crate::xml::Tree::read(xml.as_bytes()).unwrap(), ex };
     let scatter = c(
         r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:autoTitleDeleted val="1"/><c:plotArea>
 <c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:pt idx="0"><c:v>気温</c:v></c:pt></c:strCache></c:strRef></c:tx>
