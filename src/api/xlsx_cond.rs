@@ -88,14 +88,14 @@ pub fn sheet_rules(ws: &Worksheet) -> Vec<Rule> {
     // Excel 2010 rules, to join the data bars written in both places by id.
     let mut ext: Vec<Option<(&ConditionalFormattingRule, Vec<Area>)>> = Vec::new();
     for cf in ws.conditional_formatting_2010_collection() {
-        let ranges = sqref(&cf.sequence_of_references().get_sqref());
+        let ranges = sqref(&cf.sequence_of_references().sqref());
         for r in cf.conditional_collection() {
             ext.push(Some((r, ranges.clone())));
         }
     }
     let mut rules = Vec::new();
     for cf in ws.conditional_formatting_collection() {
-        let ranges = sqref(&cf.sequence_of_references().get_sqref());
+        let ranges = sqref(&cf.sequence_of_references().sqref());
         for r in cf.conditional_collection() {
             let mut rule = read_rule(r, false);
             rule.ranges = ranges.clone();
