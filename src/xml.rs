@@ -9,4 +9,6 @@
 //! read. `element` and `subtree` take the types of quick-xml 0.41 (the
 //! version umya-spreadsheet uses).
 
-pub(crate) use umya_spreadsheet::xml_tree::{Node, element, parse, parse_partial, subtree};
+pub(crate) use umya_spreadsheet::xml_tree::{Node, element, parse_partial, subtree};
+#[cfg(test)]
+pub(crate) use umya_spreadsheet::xml_tree::parse;

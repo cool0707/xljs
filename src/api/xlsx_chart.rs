@@ -19,7 +19,9 @@ use umya_spreadsheet::drawingml::package::Package;
 
 use super::xlsx::{Book, date_format_code, format_code, from_serial, parse_ref, style_is_date};
 
-pub(super) use crate::xml::{Node, parse};
+pub(super) use crate::xml::Node;
+#[cfg(test)]
+pub(super) use crate::xml::parse;
 
 // ---- values ----
 
