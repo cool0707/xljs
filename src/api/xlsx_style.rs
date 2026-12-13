@@ -581,15 +581,9 @@ pub(crate) fn line_style(ws: &umya_spreadsheet::Worksheet, col: u32, row: u32) -
 }
 
 /// The column's settings to change. A column without settings of its own
-/// gets the width it is shown with, as umya writes a width for every column
-/// it knows.
+/// has no width either: it is written as wide as the sheet's default.
 pub(crate) fn column_mut(ws: &mut umya_spreadsheet::Worksheet, col: u32) -> &mut umya_spreadsheet::structs::Column {
-    let fresh = ws.column_dimension_by_number(col).is_none();
-    let c = ws.column_dimension_by_number_mut(col);
-    if fresh {
-        c.set_width(xlsx::DEFAULT_COL_WIDTH);
-    }
-    c
+    ws.column_dimension_by_number_mut(col)
 }
 
 /// Merges sp into whole rows or columns, as formatting them in Excel does:
@@ -781,7 +775,8 @@ fn auto_fit(b: &mut Book, sheet: &str, c1: u32, c2: u32, min_w: f64, max_w: f64)
                     continue;
                 }
                 let w = text.split('\n').map(UnicodeWidthStr::width).max().unwrap_or(0);
-                let fw = w as f64 * 1.1 * scale + 2.0;
+                // (In characters as Excel's 列の幅 has them, without the padding of the cell.)
+                let fw = w as f64 * 1.1 * scale + 1.4;
                 let e = widths.entry(col).or_insert(0.0);
                 if fw > *e {
                     *e = fw;
@@ -1144,7 +1139,7 @@ pub(super) fn install(n: &N) {
             }
             let ws = b.sheet(&sheet).map_err(|e| a.throw(&e))?;
             let own = ws.row_dimension(row as u32).map(|r| r.height()).filter(|h| *h > 0.0);
-            Ok(own.unwrap_or_else(|| super::xlsx_print::default_row_height(&b.default_font, ws.sheet_format_properties())))
+            Ok(own.unwrap_or_else(|| ws.default_row_height(b.wb.font_metrics())))
         })?;
         a.ret(ht)
     });

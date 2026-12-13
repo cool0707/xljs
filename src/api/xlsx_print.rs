@@ -21,27 +21,6 @@ use crate::{Result, err};
 
 const PT_MM: f64 = 72.0 / 25.4;
 
-/// The height (points) of the rows of a sheet without a height of their
-/// own. Excel sizes rows by the Normal font unless the sheet says otherwise
-/// (customHeight); new workbooks of umya-spreadsheet say 13.5 whatever the font.
-pub(crate) fn default_row_height(font: &(String, f64), fmt: &umya_spreadsheet::structs::SheetFormatProperties) -> f64 {
-    let by_font = if font.0.contains("游") || font.0.starts_with("Yu Gothic") {
-        Some(18.75 / 11.0)
-    } else if font.0.starts_with("ＭＳ") || font.0.starts_with("MS ") {
-        Some(13.5 / 11.0)
-    } else if font.0 == "Calibri" {
-        Some(15.0 / 11.0)
-    } else {
-        None
-    };
-    match by_font {
-        Some(k) if !fmt.custom_height() => ((font.1 * k) / 0.75).round() * 0.75,
-        _ if fmt.default_row_height() > 0.0 => fmt.default_row_height(),
-        Some(k) => ((font.1 * k) / 0.75).round() * 0.75,
-        None => ((font.1 * 15.0 / 11.0) / 0.75).round() * 0.75,
-    }
-}
-
 /// Margins in millimeters (None = the sheet's).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
@@ -306,17 +285,6 @@ pub(super) fn font_family(name: &str) -> String {
     out
 }
 
-fn japanese_font(name: &str) -> bool {
-    !name.is_ascii()
-        || name.starts_with("Yu ")
-        || name.starts_with("MS ")
-        || name.starts_with("Meiryo")
-        || name.starts_with("BIZ ")
-        || name.ends_with(" JP")
-        || name.contains(" JP ")
-        || name.contains("CJK")
-}
-
 /// How a border style is drawn: (width pt, dashes pt, double). The widths
 /// are Excel's on screen at 96 dpi (thin = 1 px), but hair, which Excel
 /// shows as a dotted 1 px line, is a real thin line on paper (0.25pt). A
@@ -553,19 +521,19 @@ impl<'a> Sheet<'a> {
     fn new(b: &'a Book, name: &str) -> Result<Sheet<'a>> {
         let ws = b.sheet(name)?;
         let font = b.default_font.clone();
-        let mdw = ((if japanese_font(&font.0) { 8.0 } else { 7.0 }) * font.1 / 11.0).round().max(1.0);
-        let px = |w: f64| ((256.0 * w + (128.0 / mdw).trunc()) / 256.0 * mdw).trunc();
-        let fmt = ws.sheet_format_properties();
-        let default_w = if fmt.default_column_width() > 0.0 {
-            px(fmt.default_column_width())
-        } else {
-            let base = if fmt.base_column_width() > 0 { fmt.base_column_width() as f64 } else { 8.0 };
-            ((base * mdw + 5.0) / 8.0).ceil() * 8.0
-        } * 0.75;
-        let default_h = default_row_height(&font, fmt);
+        let metrics = umya_spreadsheet::metrics::FontMetrics::of(&font.0, font.1);
+        let mdw = metrics.digit_width;
+        let default_w = ws.default_column_px(metrics) * 0.75;
+        let default_h = ws.default_row_height(metrics);
         let mut col_w = HashMap::new();
         for c in ws.column_dimensions() {
-            let w = if c.hidden() { 0.0 } else { px(c.width()) * 0.75 };
+            let w = if c.hidden() {
+                0.0
+            } else if c.width() > 0.0 {
+                metrics.width_px(c.width()) * 0.75
+            } else {
+                default_w
+            };
             col_w.insert(c.col_num(), w);
         }
         let mut row_h = HashMap::new();

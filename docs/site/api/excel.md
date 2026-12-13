@@ -175,7 +175,7 @@ sheet.autoFit();               // すべての列の幅を内容に合わせる�
 
 ```js
 sheet.rows(1).height = 30;                 // 行の高さ（ポイント）。読むこともできる
-sheet.columns("A:C").width = 16;           // 列の幅（半角の文字数）
+sheet.columns("A:C").width = 16;           // 列の幅（半角の文字数。Excel の「列の幅」と同じ値）
 sheet.columns("B").autoFit();              // 内容に合わせる（行は rows(1).autoFit() で高さの指定を外す）
 sheet.rows("3:5").hidden = true;           // 非表示（false で再表示）
 sheet.columns("E").hidden = true;

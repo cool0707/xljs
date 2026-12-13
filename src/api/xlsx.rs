@@ -1052,9 +1052,9 @@ pub(super) fn install(n: &N) {
     });
 }
 
-/// The width of a column without a width of its own.
-pub(crate) const DEFAULT_COL_WIDTH: f64 = 9.140625;
-
+/// Makes the columns c1 to c2 `w` wide as Excel's 列の幅 shows it (VBA's
+/// `ColumnWidth`: characters of the default font, without the padding of the
+/// cell).
 pub(crate) fn set_col_width(b: &mut Book, sheet: &str, c1: &str, c2: &str, w: f64) -> Result<()> {
     let (mut x, mut y) = (column_number(c1)?, column_number(c2)?);
     if y < x {
@@ -1063,17 +1063,18 @@ pub(crate) fn set_col_width(b: &mut Book, sheet: &str, c1: &str, c2: &str, w: f6
     if !(0.0..=255.0).contains(&w) {
         return Err(Error::msg("the width of the column must be less than or equal to 255 characters"));
     }
+    let font = b.wb.font_metrics();
     let ws = b.layout_mut(sheet)?;
     for c in x..=y {
-        let name = column_name(c as i64)?;
-        ws.column_dimension_mut(&name).set_width(w);
+        ws.set_column_width(c, w, font);
     }
     Ok(())
 }
 
+/// The width of the column as Excel's 列の幅 shows it (the sheet's default
+/// for a column without a width of its own, 0 for a hidden one).
 pub(crate) fn col_width(b: &Book, sheet: &str, col: &str) -> Result<f64> {
     let n = column_number(col)?;
     let ws = b.sheet(sheet)?;
-    let name = column_name(n as i64)?;
-    Ok(ws.column_dimension(&name).map(|c| c.width()).filter(|w| *w > 0.0).unwrap_or(DEFAULT_COL_WIDTH))
+    Ok(ws.column_width(n, b.wb.font_metrics()))
 }
