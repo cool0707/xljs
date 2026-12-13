@@ -72,16 +72,15 @@ fn book_events(file: &str, data: &[u8], out: &mut Vec<Value>) -> bool {
     out.push(json!({ "type": "file", "file": file, "kind": "book" }));
     let mut cells = Vec::new();
     for ws in b.wb.sheet_collection() {
-        let mut list: Vec<&umya_spreadsheet::Cell> = ws.cells().into_iter().collect();
-        list.sort_by_key(|c| (c.coordinate().row_num(), c.coordinate().col_num()));
-        for c in list {
+        // (By row, then by column: as the sheet holds them.)
+        for (col, row, c) in ws.cells() {
             let text = crate::api::xlsx::cell_text(&b, c);
             // As Excel shows it: without the prefixes files need (_xlfn.).
             let formula = crate::api::xlsx_calc::formula_from_file(c.formula());
             if text.is_empty() && formula.is_empty() {
                 continue;
             }
-            let at = format!("{}{}", crate::api::xlsx::column_name(c.coordinate().col_num() as i64).unwrap_or_default(), c.coordinate().row_num());
+            let at = format!("{}{}", crate::api::xlsx::column_name(col as i64).unwrap_or_default(), row);
             let mut e = json!({ "type": "cell", "file": file, "sheet": ws.name(), "cell": at, "text": text });
             if !formula.is_empty() {
                 e["formula"] = formula.into();

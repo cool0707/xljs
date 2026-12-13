@@ -105,14 +105,14 @@ pub(crate) fn edit_lines(b: &mut Book, sheet: &str, lines: Lines) -> Result<()> 
 /// row) and pivot tables; and cells pushed off the sheet.
 fn check(b: &Book, sheet: &str, lines: &Lines) -> Result<()> {
     let ws = b.sheet(sheet)?;
-    let at = |c: &umya_spreadsheet::Cell| if lines.columns { c.coordinate().col_num() } else { c.coordinate().row_num() };
+    let at = |col: u32, row: u32| if lines.columns { col } else { row };
     if lines.insert {
         let limit = lines.max() - lines.count;
-        if ws.cells().iter().any(|c| at(c) > limit && (!c.value().is_empty() || c.formula_obj().is_some())) {
+        if ws.cells().any(|(col, row, c)| at(col, row) > limit && (!c.value().is_empty() || c.formula_obj().is_some())) {
             return Err(err!("xlsx.edit.pushedOff"));
         }
     }
-    for c in ws.cells() {
+    for (_, _, c) in ws.cells() {
         let Some(f) = c.formula_obj() else { continue };
         if *f.formula_type() != CellFormulaValues::Array || f.dynamic_array() || !f.reference().contains(':') {
             continue;
@@ -152,9 +152,7 @@ fn copy_format(b: &mut Book, sheet: &str, lines: &Lines) -> Result<()> {
     let ws = b.layout_mut(sheet)?;
     let styles: Vec<(u32, umya_spreadsheet::Style)> = ws
         .cells()
-        .iter()
-        .filter_map(|c| {
-            let (col, row) = (c.coordinate().col_num(), c.coordinate().row_num());
+        .filter_map(|(col, row, c)| {
             let (line, other) = if lines.columns { (col, row) } else { (row, col) };
             (line == from && *c.style() != umya_spreadsheet::Style::default()).then(|| (other, c.style().clone()))
         })

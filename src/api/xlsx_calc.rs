@@ -113,9 +113,9 @@ pub(crate) struct Areas {
 impl Areas {
     fn scan(ws: &Worksheet) -> Areas {
         let mut areas = Areas::default();
-        for c in ws.cells() {
+        for (col, row, c) in ws.cells() {
             let Some(f) = c.formula_obj().filter(|f| *f.formula_type() == CellFormulaValues::Array) else { continue };
-            let at = at_of(c);
+            let at = at_of(col, row);
             if let Some(r) = RangeRef::parse(f.reference()).filter(|r| r.start == at && !r.is_single() && r.end.is_valid()) {
                 areas.tallest = areas.tallest.max(r.end.row - r.start.row + 1);
                 areas.map.insert((r.start.row + 1, r.start.col + 1), (r.end.row + 1, r.end.col + 1));
@@ -283,9 +283,9 @@ fn set_plain(c: &mut Cell, v: &Value) {
     };
 }
 
-fn at_of(c: &Cell) -> CellRef {
-    let co = c.coordinate();
-    CellRef::new(co.row_num().saturating_sub(1), co.col_num().saturating_sub(1))
+/// The engine's place of the cell at (column, row), counted from 1.
+fn at_of(col: u32, row: u32) -> CellRef {
+    CellRef::new(row.saturating_sub(1), col.saturating_sub(1))
 }
 
 fn coord(at: CellRef) -> (u32, u32) {
@@ -494,7 +494,7 @@ enum Kind {
 /// Reads the formula of a cell for the engine: the formula, how it was saved,
 /// or why the engine leaves it alone (the cell is then a constant to it, its
 /// saved value).
-fn make(c: &Cell) -> Result<Option<(gm::Formula, Kind)>, Skip> {
+fn make(c: &Cell, at: CellRef) -> Result<Option<(gm::Formula, Kind)>, Skip> {
     let Some(f) = c.formula_obj() else { return Ok(None) };
     let text = f.text().trim();
     if *f.formula_type() == CellFormulaValues::DataTable {
@@ -509,7 +509,6 @@ fn make(c: &Cell) -> Result<Option<(gm::Formula, Kind)>, Skip> {
         return Err(Skip::Syntax(e.msg));
     }
     let mut formula = gm::Formula::new(&fmla::from_file(body));
-    let at = at_of(c);
     let dynamic = f.dynamic_array();
     let kind = if *f.formula_type() == CellFormulaValues::Array {
         // The formula is in the first cell of the area it fills.
@@ -862,12 +861,12 @@ impl Engine {
         let mut formulas: Vec<(Key, Kind)> = Vec::new();
         let mut budget = MAX_AREA_CELLS;
         for (si, ws) in sheets.iter().enumerate() {
-            for c in ws.cell_collection().iter_collection() {
+            for (col, row, c) in ws.cells() {
                 if !c.is_formula() {
                     continue;
                 }
-                let at = at_of(c);
-                match make(c) {
+                let at = at_of(col, row);
+                match make(c, at) {
                     Err(skip) => {
                         st.skipped.insert((si, at.row, at.col), skip);
                     }
@@ -964,7 +963,7 @@ impl Engine {
                 }
             }
             if let Some(c) = ws.cell((col, row)) {
-                match make(c) {
+                match make(c, at) {
                     Err(skip) => {
                         self.st.skipped.insert((si, at.row, at.col), skip);
                     }
@@ -1067,7 +1066,7 @@ fn circular(v: &Value) -> bool {
 
 /// Whether a sheet has a formula.
 fn has_formulas(b: &Book) -> bool {
-    b.wb.sheet_collection().iter().any(|ws| ws.cell_collection().iter_collection().any(|c| c.is_formula()))
+    b.wb.sheet_collection().iter().any(|ws| ws.cells().any(|(_, _, c)| c.is_formula()))
 }
 
 /// Saves what the engine worked out as the values of the workbook's cells:

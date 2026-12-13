@@ -545,9 +545,8 @@ impl<'a> Sheet<'a> {
             }
         }
         let mut cells = HashMap::new();
-        for c in ws.cells() {
-            let co = c.coordinate();
-            cells.insert((co.col_num(), co.row_num()), c);
+        for (col, row, c) in ws.cells() {
+            cells.insert((col, row), c);
         }
         // Pictures in cells, and formulas that refer to them.
         let mut images = HashMap::new();
@@ -681,9 +680,8 @@ impl<'a> Sheet<'a> {
     }
 
     /// Whether a cell shows something on paper (a value, a fill or a border).
-    fn printed(&self, c: &Cell) -> bool {
-        let co = c.coordinate();
-        if self.val(co.col_num(), co.row_num()) != Val::Empty {
+    fn printed(&self, col: u32, row: u32, c: &Cell) -> bool {
+        if self.val(col, row) != Val::Empty {
             return true;
         }
         let st = c.style();
@@ -780,10 +778,8 @@ impl<'a> Sheet<'a> {
                 Some((c1, r1, c2, r2)) => (c1.min(c), r1.min(r), c2.max(c), r2.max(r)),
             });
         };
-        for c in self.cells.values() {
-            if self.printed(c) {
-                let co = c.coordinate();
-                let (col, row) = (co.col_num(), co.row_num());
+        for (&(col, row), c) in &self.cells {
+            if self.printed(col, row, c) {
                 add(col, row);
                 // Text running over the empty cells beside it is printed whole, as in Excel.
                 let (c1, c2) = self.overflow(col, row);

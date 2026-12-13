@@ -480,9 +480,8 @@ impl Used {
     pub(crate) fn area(self, ws: &Worksheet) -> Option<(u32, u32, u32, u32)> {
         let merges = Merges::new(ws);
         let mut area: Option<(u32, u32, u32, u32)> = None;
-        for c in ws.cells() {
+        for (col, row, c) in ws.cells() {
             if self.has(c) {
-                let (col, row) = (c.coordinate().col_num(), c.coordinate().row_num());
                 let Some((c2, r2)) = self.reach(&merges, col, row) else { continue };
                 let a = area.get_or_insert((col, row, c2, r2));
                 *a = (a.0.min(col), a.1.min(row), a.2.max(c2), a.3.max(r2));
@@ -510,10 +509,9 @@ impl Used {
 /// up to the last one with a value, each up to its last value.
 pub(crate) fn rows(ws: &Worksheet) -> Vec<Vec<(u32, &umya_spreadsheet::Cell)>> {
     let mut by_row: std::collections::BTreeMap<u32, Vec<(u32, &umya_spreadsheet::Cell)>> = Default::default();
-    for c in ws.cells() {
+    for (col, row, c) in ws.cells() {
         if has_value(c) {
-            let co = c.coordinate();
-            by_row.entry(co.row_num()).or_default().push((co.col_num(), c));
+            by_row.entry(row).or_default().push((col, c));
         }
     }
     let last = by_row.keys().next_back().copied().unwrap_or(0);
@@ -535,14 +533,13 @@ pub(crate) fn grid(ws: &Worksheet, fill: bool) -> Vec<Vec<Option<&umya_spreadshe
     let merges = Merges::new(ws);
     let mut by_row: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, &umya_spreadsheet::Cell>> = Default::default();
     let (mut width, mut height) = (0, 0);
-    for c in ws.cells() {
+    for (col, row, c) in ws.cells() {
         if has_value(c) {
-            let co = c.coordinate();
-            if !merges.is_empty() && merges.covered(co.col_num(), co.row_num()) {
+            if !merges.is_empty() && merges.covered(col, row) {
                 continue;
             }
-            by_row.entry(co.row_num()).or_default().insert(co.col_num(), c);
-            (width, height) = (width.max(co.col_num()), height.max(co.row_num()));
+            by_row.entry(row).or_default().insert(col, c);
+            (width, height) = (width.max(col), height.max(row));
         }
     }
     if fill {
