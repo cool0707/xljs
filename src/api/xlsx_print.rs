@@ -21,27 +21,6 @@ use crate::{Result, err};
 
 const PT_MM: f64 = 72.0 / 25.4;
 
-/// The height (points) of the rows of a sheet without a height of their
-/// own. Excel sizes rows by the Normal font unless the sheet says otherwise
-/// (customHeight); new workbooks of umya-spreadsheet say 13.5 whatever the font.
-pub(crate) fn default_row_height(font: &(String, f64), fmt: &umya_spreadsheet::structs::SheetFormatProperties) -> f64 {
-    let by_font = if font.0.contains("游") || font.0.starts_with("Yu Gothic") {
-        Some(18.75 / 11.0)
-    } else if font.0.starts_with("ＭＳ") || font.0.starts_with("MS ") {
-        Some(13.5 / 11.0)
-    } else if font.0 == "Calibri" {
-        Some(15.0 / 11.0)
-    } else {
-        None
-    };
-    match by_font {
-        Some(k) if !fmt.custom_height() => ((font.1 * k) / 0.75).round() * 0.75,
-        _ if fmt.default_row_height() > 0.0 => fmt.default_row_height(),
-        Some(k) => ((font.1 * k) / 0.75).round() * 0.75,
-        None => ((font.1 * 15.0 / 11.0) / 0.75).round() * 0.75,
-    }
-}
-
 /// Margins in millimeters (None = the sheet's).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
@@ -306,17 +285,6 @@ pub(super) fn font_family(name: &str) -> String {
     out
 }
 
-fn japanese_font(name: &str) -> bool {
-    !name.is_ascii()
-        || name.starts_with("Yu ")
-        || name.starts_with("MS ")
-        || name.starts_with("Meiryo")
-        || name.starts_with("BIZ ")
-        || name.ends_with(" JP")
-        || name.contains(" JP ")
-        || name.contains("CJK")
-}
-
 /// How a border style is drawn: (width pt, dashes pt, double). The widths
 /// are Excel's on screen at 96 dpi (thin = 1 px), but hair, which Excel
 /// shows as a dotted 1 px line, is a real thin line on paper (0.25pt). A
@@ -553,19 +521,19 @@ impl<'a> Sheet<'a> {
     fn new(b: &'a Book, name: &str) -> Result<Sheet<'a>> {
         let ws = b.sheet(name)?;
         let font = b.default_font.clone();
-        let mdw = ((if japanese_font(&font.0) { 8.0 } else { 7.0 }) * font.1 / 11.0).round().max(1.0);
-        let px = |w: f64| ((256.0 * w + (128.0 / mdw).trunc()) / 256.0 * mdw).trunc();
-        let fmt = ws.sheet_format_properties();
-        let default_w = if fmt.default_column_width() > 0.0 {
-            px(fmt.default_column_width())
-        } else {
-            let base = if fmt.base_column_width() > 0 { fmt.base_column_width() as f64 } else { 8.0 };
-            ((base * mdw + 5.0) / 8.0).ceil() * 8.0
-        } * 0.75;
-        let default_h = default_row_height(&font, fmt);
+        let metrics = umya_spreadsheet::metrics::FontMetrics::of(&font.0, font.1);
+        let mdw = metrics.digit_width;
+        let default_w = ws.default_column_px(metrics) * 0.75;
+        let default_h = ws.default_row_height(metrics);
         let mut col_w = HashMap::new();
         for c in ws.column_dimensions() {
-            let w = if c.hidden() { 0.0 } else { px(c.width()) * 0.75 };
+            let w = if c.hidden() {
+                0.0
+            } else if c.width() > 0.0 {
+                metrics.width_px(c.width()) * 0.75
+            } else {
+                default_w
+            };
             col_w.insert(c.col_num(), w);
         }
         let mut row_h = HashMap::new();
@@ -577,9 +545,8 @@ impl<'a> Sheet<'a> {
             }
         }
         let mut cells = HashMap::new();
-        for c in ws.cells() {
-            let co = c.coordinate();
-            cells.insert((co.col_num(), co.row_num()), c);
+        for (col, row, c) in ws.cells() {
+            cells.insert((col, row), c);
         }
         // Pictures in cells, and formulas that refer to them.
         let mut images = HashMap::new();
@@ -713,9 +680,8 @@ impl<'a> Sheet<'a> {
     }
 
     /// Whether a cell shows something on paper (a value, a fill or a border).
-    fn printed(&self, c: &Cell) -> bool {
-        let co = c.coordinate();
-        if self.val(co.col_num(), co.row_num()) != Val::Empty {
+    fn printed(&self, col: u32, row: u32, c: &Cell) -> bool {
+        if self.val(col, row) != Val::Empty {
             return true;
         }
         let st = c.style();
@@ -761,17 +727,12 @@ impl<'a> Sheet<'a> {
     /// What a name of this sheet (Print_Area, Print_Titles) refers to, as written.
     fn defined(&self, name: &str) -> Option<String> {
         let full = format!("_xlnm.{name}");
-        for d in self.ws.defined_names() {
-            if d.name() == full || d.name() == name {
-                return Some(d.address());
-            }
-        }
-        // Names of the workbook that point at this sheet.
+        // (The names of a sheet are those of the workbook with its place.)
         for d in self.b.wb.defined_names() {
             if (d.name() == full || d.name() == name) && d.has_local_sheet_id() {
                 let idx = d.local_sheet_id() as usize;
                 if self.b.wb.sheet_collection().get(idx).is_some_and(|s| s.name() == self.name) {
-                    return Some(d.address());
+                    return Some(d.text().to_string());
                 }
             }
         }
@@ -817,10 +778,8 @@ impl<'a> Sheet<'a> {
                 Some((c1, r1, c2, r2)) => (c1.min(c), r1.min(r), c2.max(c), r2.max(r)),
             });
         };
-        for c in self.cells.values() {
-            if self.printed(c) {
-                let co = c.coordinate();
-                let (col, row) = (co.col_num(), co.row_num());
+        for (&(col, row), c) in &self.cells {
+            if self.printed(col, row, c) {
                 add(col, row);
                 // Text running over the empty cells beside it is printed whole, as in Excel.
                 let (c1, c2) = self.overflow(col, row);
@@ -1227,39 +1186,19 @@ pub fn workbook_html(b: &Book, o: &PrintOptions) -> Result<PrintOut> {
         let setup = setup_of(&sh, o)?;
         // The drawing's objects as (anchor, opening tag, content), later ones on top.
         let mut objects: Vec<(Anchor, String, String)> = Vec::new();
-        match super::xlsx_shape::sheet_drawing(b, name, &ids, &|an| sh.anchor_rect(an).map(|r| (r.2, r.3))) {
-            Some(drawn) => {
-                for d in drawn {
-                    match d.drawn {
-                        super::xlsx_shape::Drawn::Chart(i) => {
-                            if o.charts == Some(false) {
-                                continue;
-                            }
-                            let k = charts.len();
-                            charts.push(ChartRef { sheet: name.clone(), index: i });
-                            objects.push((d.anchor, format!("<div class=\"xljs-print-chart\" data-chart=\"{k}\""), String::new()));
-                        }
-                        super::xlsx_shape::Drawn::Html(h) => objects.push((d.anchor, "<div class=\"xljs-print-shape\"".into(), h)),
-                    }
-                }
-            }
-            // A new workbook: the pictures umya-spreadsheet keeps, if any.
-            None => {
-                for img in sh.ws.image_collection() {
-                    if !img.has_image() {
+        // (Every object of the sheet as the model has it: those of the file and those a script added.)
+        let drawn = super::xlsx_shape::sheet_drawing(b, name, &ids, &|an| sh.anchor_rect(an).map(|r| (r.2, r.3))).unwrap_or_default();
+        for d in drawn {
+            match d.drawn {
+                super::xlsx_shape::Drawn::Chart(i) => {
+                    if o.charts == Some(false) {
                         continue;
                     }
-                    let m = |mk: &umya_spreadsheet::structs::drawing::spreadsheet::MarkerType| (mk.col(), mk.col_off() as i64, mk.row(), mk.row_off() as i64);
-                    let mut an = Anchor { from: Some(m(img.from_marker_type())), ..Default::default() };
-                    if let Some(t) = img.to_marker_type() {
-                        an.to = Some(m(t));
-                    } else if let Some(one) = img.one_cell_anchor() {
-                        an.ext = Some((one.extent().cx(), one.extent().cy()));
-                    }
-                    let mime = super::xlsx_cellimage::image_mime(img.image_name()).unwrap_or("image/jpeg");
-                    let data = base64::engine::general_purpose::STANDARD.encode(img.image_data());
-                    objects.push((an, format!("<img alt=\"\" src=\"data:{mime};base64,{data}\""), String::new()));
+                    let k = charts.len();
+                    charts.push(ChartRef { sheet: name.clone(), index: i });
+                    objects.push((d.anchor, format!("<div class=\"xljs-print-chart\" data-chart=\"{k}\""), String::new()));
                 }
+                super::xlsx_shape::Drawn::Html(h) => objects.push((d.anchor, "<div class=\"xljs-print-shape\"".into(), h)),
             }
         }
         let all_anchors: Vec<Anchor> = objects.iter().map(|(a, _, _)| a.clone()).collect();
@@ -2675,7 +2614,6 @@ pub(super) fn install(n: &super::N) {
             // The pages show what the formulas give now, not what was saved
             // before the script wrote its values.
             super::xlsx_calc::refresh(b);
-            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
         a.ret(serde_json::json!({ "html": out.html, "charts": out.charts, "pages": out.pages, "total": out.total, "papers": out.papers }).to_string())
@@ -2692,7 +2630,6 @@ pub(super) fn install(n: &super::N) {
         o.layout_only = true;
         let out = super::xlsx::with_book(h, a, |b| {
             super::xlsx_calc::refresh(b);
-            b.fresh_parts();
             workbook_html(b, &o).map_err(|e| a.throw(&e))
         })?;
         a.ret(serde_json::to_string(&out.sheets).map_err(|e| a.throw(&crate::Error::from(e)))?)

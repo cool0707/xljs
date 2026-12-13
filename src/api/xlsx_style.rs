@@ -581,15 +581,9 @@ pub(crate) fn line_style(ws: &umya_spreadsheet::Worksheet, col: u32, row: u32) -
 }
 
 /// The column's settings to change. A column without settings of its own
-/// gets the width it is shown with, as umya writes a width for every column
-/// it knows.
+/// has no width either: it is written as wide as the sheet's default.
 pub(crate) fn column_mut(ws: &mut umya_spreadsheet::Worksheet, col: u32) -> &mut umya_spreadsheet::structs::Column {
-    let fresh = ws.column_dimension_by_number(col).is_none();
-    let c = ws.column_dimension_by_number_mut(col);
-    if fresh {
-        c.set_width(xlsx::DEFAULT_COL_WIDTH);
-    }
-    c
+    ws.column_dimension_by_number_mut(col)
 }
 
 /// Merges sp into whole rows or columns, as formatting them in Excel does:
@@ -636,7 +630,7 @@ fn apply_style_lines(b: &mut Book, sheet: &str, lines: Lines, sp: &StyleSpec, re
         }
     }
     let inside = |col: u32, row: u32| (c1..=c2).contains(&col) && (r1..=r2).contains(&row);
-    let cells: Vec<(u32, u32)> = ws.cells().iter().map(|c| (c.coordinate().col_num(), c.coordinate().row_num())).filter(|&(c, r)| inside(c, r)).collect();
+    let cells: Vec<(u32, u32)> = ws.cells().map(|(c, r, _)| (c, r)).filter(|&(c, r)| inside(c, r)).collect();
     for (col, row) in cells {
         let st = restyle(ws.cell((col, row)).map(|c| c.style()).unwrap_or(&Style::default()), col, row);
         ws.cell_mut((col, row)).set_style(st);
@@ -667,9 +661,8 @@ fn apply_style_lines(b: &mut Book, sheet: &str, lines: Lines, sp: &StyleSpec, re
         let (nc, nr) = (if dc < 0 { c1 as i64 - 1 } else { c2 as i64 + 1 }, if dr < 0 { r1 as i64 - 1 } else { r2 as i64 + 1 });
         let near: Vec<(u32, u32)> = ws
             .cells()
-            .iter()
-            .filter(|c| has_style(c.style()))
-            .map(|c| (c.coordinate().col_num(), c.coordinate().row_num()))
+            .filter(|(_, _, c)| has_style(c.style()))
+            .map(|(col, row, _)| (col, row))
             .filter(|&(c, r)| if dc == 0 { r as i64 == nr } else { c as i64 == nc })
             .collect();
         for (col, row) in near {
@@ -743,9 +736,8 @@ fn keep_one_value(b: &mut Book, sheet: &str, (c1, r1, c2, r2): (u32, u32, u32, u
     let ws = b.sheet(sheet)?;
     let mut held: Vec<(u32, u32)> = ws
         .cells()
-        .iter()
-        .filter(|c| filled(c))
-        .map(|c| (c.coordinate().row_num(), c.coordinate().col_num()))
+        .filter(|(_, _, c)| filled(c))
+        .map(|(col, row, _)| (row, col))
         .filter(|&(row, col)| (c1..=c2).contains(&col) && (r1..=r2).contains(&row) && (col, row) != (c1, r1))
         .collect();
     held.sort_unstable();
@@ -781,7 +773,8 @@ fn auto_fit(b: &mut Book, sheet: &str, c1: u32, c2: u32, min_w: f64, max_w: f64)
                     continue;
                 }
                 let w = text.split('\n').map(UnicodeWidthStr::width).max().unwrap_or(0);
-                let fw = w as f64 * 1.1 * scale + 2.0;
+                // (In characters as Excel's 列の幅 has them, without the padding of the cell.)
+                let fw = w as f64 * 1.1 * scale + 1.4;
                 let e = widths.entry(col).or_insert(0.0);
                 if fw > *e {
                     *e = fw;
@@ -1119,11 +1112,10 @@ pub(super) fn install(n: &N) {
             let ws = b.sheet(&sheet).map_err(|e| a.throw(&e))?;
             let merges = super::xlsx_merge::Merges::new(ws);
             let mut n = 0;
-            for c in ws.cells() {
+            for (col, row, c) in ws.cells() {
                 if !used.has(c) {
                     continue;
                 }
-                let (col, row) = (c.coordinate().col_num(), c.coordinate().row_num());
                 // A merged area is used in every row and column it is in.
                 let Some((c2, r2)) = used.reach(&merges, col, row) else { continue };
                 let (lo, hi, other) = if columns { (col, c2, r2) } else { (row, r2, c2) };
@@ -1144,7 +1136,7 @@ pub(super) fn install(n: &N) {
             }
             let ws = b.sheet(&sheet).map_err(|e| a.throw(&e))?;
             let own = ws.row_dimension(row as u32).map(|r| r.height()).filter(|h| *h > 0.0);
-            Ok(own.unwrap_or_else(|| super::xlsx_print::default_row_height(&b.default_font, ws.sheet_format_properties())))
+            Ok(own.unwrap_or_else(|| ws.default_row_height(b.wb.font_metrics())))
         })?;
         a.ret(ht)
     });

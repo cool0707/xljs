@@ -2,9 +2,6 @@
 //! does: what refers to the cells moves with them (gridcraft's reference
 //! adjustment, through umya-spreadsheet's `Workbook::edit_lines`).
 
-use gridcraft_formula::adjust::{Axis, Edit, adjust_if_changed};
-use gridcraft_formula::Expr;
-use gridcraft_xlsx_formulas::fmla;
 use umya_spreadsheet::CellFormulaValues;
 use umya_spreadsheet::helper::rewrite::LineEdit;
 
@@ -27,12 +24,6 @@ pub(crate) struct Lines {
 impl Lines {
     fn max(&self) -> u32 {
         if self.columns { MAX_COLS } else { MAX_ROWS }
-    }
-
-    fn edit(&self) -> Edit {
-        let axis = if self.columns { Axis::Cols } else { Axis::Rows };
-        let (at, count) = (self.at - 1, self.count);
-        if self.insert { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } }
     }
 
     fn line_edit(&self) -> LineEdit {
@@ -81,21 +72,6 @@ impl Lines {
     }
 }
 
-/// A formula of the file with the references to `sheet` moved by `edit`;
-/// None when it has none that move (or it can not be read).
-fn adjusted(host: Option<&str>, text: &str, sheet: &str, edit: &Edit) -> Option<String> {
-    let body = text.trim();
-    let body = body.strip_prefix('=').unwrap_or(body);
-    if body.is_empty() {
-        return None;
-    }
-    let shown = fmla::from_file(body);
-    let e = gridcraft_formula::parse(&shown).ok()?;
-    // A host no sheet has: references without a sheet are left alone.
-    let new = adjust_if_changed(&e, host.unwrap_or("\u{0}"), sheet, edit)?;
-    Some(fmla::text_to_file(&gridcraft_formula::print(&new)))
-}
-
 /// Inserts or deletes rows or columns of a sheet.
 pub(crate) fn edit_lines(b: &mut Book, sheet: &str, lines: Lines) -> Result<()> {
     let max = lines.max();
@@ -113,15 +89,13 @@ pub(crate) fn edit_lines(b: &mut Book, sheet: &str, lines: Lines) -> Result<()> 
     let lines = Lines { count, ..lines };
     check(b, sheet, &lines)?;
     b.calc_reset();
-    let edit = lines.edit();
     let name = b.sheet(sheet)?.name().to_string();
     b.wb
-        .edit_lines(&name, &lines.line_edit(), &mut |host, text| adjusted(host, text, &name, &edit))
+        .edit_lines(&name, &lines.line_edit())
         .map_err(|e| Error::msg(e.to_string()))?;
     if lines.insert {
         copy_format(b, &name, &lines)?;
     }
-    b.parts_changed();
     // Excel works the results out again when it opens the file.
     b.wb.calculation_properties_mut().set_full_calc_on_load(true);
     Ok(())
@@ -131,14 +105,14 @@ pub(crate) fn edit_lines(b: &mut Book, sheet: &str, lines: Lines) -> Result<()> 
 /// row) and pivot tables; and cells pushed off the sheet.
 fn check(b: &Book, sheet: &str, lines: &Lines) -> Result<()> {
     let ws = b.sheet(sheet)?;
-    let at = |c: &umya_spreadsheet::Cell| if lines.columns { c.coordinate().col_num() } else { c.coordinate().row_num() };
+    let at = |col: u32, row: u32| if lines.columns { col } else { row };
     if lines.insert {
         let limit = lines.max() - lines.count;
-        if ws.cells().iter().any(|c| at(c) > limit && (!c.value().is_empty() || c.formula_obj().is_some())) {
+        if ws.cells().any(|(col, row, c)| at(col, row) > limit && (!c.value().is_empty() || c.formula_obj().is_some())) {
             return Err(err!("xlsx.edit.pushedOff"));
         }
     }
-    for c in ws.cells() {
+    for (_, _, c) in ws.cells() {
         let Some(f) = c.formula_obj() else { continue };
         if *f.formula_type() != CellFormulaValues::Array || f.dynamic_array() || !f.reference().contains(':') {
             continue;
@@ -178,9 +152,7 @@ fn copy_format(b: &mut Book, sheet: &str, lines: &Lines) -> Result<()> {
     let ws = b.layout_mut(sheet)?;
     let styles: Vec<(u32, umya_spreadsheet::Style)> = ws
         .cells()
-        .iter()
-        .filter_map(|c| {
-            let (col, row) = (c.coordinate().col_num(), c.coordinate().row_num());
+        .filter_map(|(col, row, c)| {
             let (line, other) = if lines.columns { (col, row) } else { (row, col) };
             (line == from && *c.style() != umya_spreadsheet::Style::default()).then(|| (other, c.style().clone()))
         })
@@ -243,39 +215,13 @@ pub(crate) fn copy_sheet(b: &mut Book, sheet: &str, name: Option<&str>, position
             .unwrap_or_default(),
     };
     let position = position.unwrap_or(index + 1);
-    let tables: Vec<String> = sheets[index].tables().iter().map(|t| t.name().to_string()).collect();
     b.calc_reset();
-    let copy = b.wb.copy_sheet(index, &name, position).map_err(|e| Error::msg(e.to_string()))?;
-    // Formulas of the copy that use its tables by name use the copy's.
-    let renamed: Vec<(String, String)> = tables.into_iter().zip(copy.tables().iter().map(|t| t.name().to_string())).collect();
-    if !renamed.is_empty() {
-        copy.rewrite_formulas(&mut |_, text| rename_tables(text, &renamed));
-    }
+    // (Its tables get names of their own, and its formulas use them.)
+    b.wb.copy_sheet(index, &name, position).map_err(|e| Error::msg(e.to_string()))?;
     if b.fresh && sheet == "Sheet1" {
         b.fresh = false;
     }
-    b.parts_changed();
     Ok(name)
-}
-
-/// A formula of the file with the tables `renamed` (old, new) renamed.
-fn rename_tables(text: &str, renamed: &[(String, String)]) -> Option<String> {
-    if !text.contains('[') {
-        return None;
-    }
-    let e = gridcraft_formula::parse(&fmla::from_file(text)).ok()?;
-    let mut changed = false;
-    let new = e.map(&mut |x| match x {
-        Expr::Struct(mut s) => {
-            if let Some((_, n)) = renamed.iter().find(|(o, _)| o.eq_ignore_ascii_case(&s.table)) {
-                s.table = n.clone();
-                changed = true;
-            }
-            Expr::Struct(s)
-        }
-        other => other,
-    });
-    changed.then(|| fmla::text_to_file(&gridcraft_formula::print(&new)))
 }
 
 #[cfg(test)]

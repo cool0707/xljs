@@ -55,9 +55,13 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = ["ht
 gridcraft-core = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 gridcraft-formula = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 gridcraft-functions = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+gridcraft-numfmt = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 gridcraft-model = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 gridcraft-calc = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 gridcraft-xlsx-formulas = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
+# The engine's view of umya-spreadsheet's workbook (what is not a cell, the values of cells, the
+# formulas as the engine reads and writes them), which xljs and RAS share: spreadsheet-core's calc/.
+spreadsheet-calc = { git = "https://github.com/cool0707/spreadsheet-core", branch = "main" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

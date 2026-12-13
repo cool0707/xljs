@@ -129,9 +129,9 @@ await xljs.htmlToPdf("<h1>報告書</h1>", "報告書.pdf", { paper: "A4" }); //
 
 ### 図形・テキストボックス・画像（`src/api/xlsx_shape.rs`）
 
-ブックを開いたときに描画の部品（`xl/drawings/*`、`xl/media/*`、テーマ。`ChartParts`）を保持しておき、描画の XML を順に読む。
-spreadsheet-core の図形のモデルは一部しか持たないので使わない（新しいブックは描画の部品がないので、spreadsheet-core の画像だけを置く）。
-XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `xml_tree`・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
+シートの描画を、いまのモデルのまま spreadsheet-core の `SheetDrawing`（描画の XML と、それが指す部品＝画像・グラフ・SmartArt の中身を名前で引けるもの。ブックを書き出さずに作る）で受け取り、描画の XML を順に読む。
+スクリプトが足した画像・行や列の挿入で動いた図形も、そのときのモデルのとおりに出る。
+XML の木・図形の形・色・アンカーと変形・部品のリレーションの読み方は、RAS（`ras book view`）と共用で spreadsheet-core の `tree`（`Element`）・`drawingml` にある（7 章）。HTML/SVG にするところは xljs の `xlsx_shape.rs`。
 
 | 要素 | 描き方 |
 |---|---|
@@ -170,12 +170,12 @@ Excel 2010 の拡張（`extLst` の `x14:conditionalFormattings`。負の値と�
 ### セルに配置した画像（`src/api/xlsx_cellimage.rs`）
 
 Excel の「セルに配置」の画像はリッチ値で、セルの値としてはエラー `#VALUE!` になる。spreadsheet-core はセルの `vm` を持ち、
-リッチ値の部品を中身を見ずに読んだまま書き戻す（7 章）。`vm` がどの画像を指すかは、ブックを開いたときにここで読んでおく（`Book::cell_images`）。
+リッチ値の部品を読んだまま書き戻し、その画像を読む（`Workbook::cell_pictures`・`Workbook::rich_value_of`。7 章）。ブックを開いたときに、同じ部品の画像を 1 つにまとめてここに持っておく（`Book::cell_images`）。
 
 - セル: `<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>`。`vm`（1 から）→ `xl/metadata.xml` の `valueMetadata` の `bk` → `rc t`（`XLRICHVALUE` の `metadataType`）`v`
   → `futureMetadata name="XLRICHVALUE"` の `bk` → `xlrd:rvb i` → `xl/richData/rdrichvalue.xml` の `rv`。`rv` の値はその構造（`rdrichvaluestructure.xml` の `s`）のキーの順で、
   `_rvRel:LocalImageIdentifier` が `richValueRel.xml` の `rel` の位置（→ そのリレーションの `xl/media/*`）、`Text` が代替テキスト。
-  部品はブックのリレーションの種類（`sheetMetadata` `rdRichValue` `rdRichValueStructure` `richValueRel`）から探す（名前の大文字・小文字は問わない）。
+  この対応は spreadsheet-core が読む（値のメタデータは `CellMetadata`、リッチ値の部品はブックのリレーションの種類から探した `RichData`）。
 - `IMAGE("https://…")`（構造 `_webImage`）は画像がファイルにないので空欄にする（`#VALUE!` は出さない）。EMF/WMF も空欄。
 - 画像として扱うのは、`vm`（`Cell::value_meta_index`）が画像を指し、値がエラーのままのセル（`CellImages::of`）。スクリプトが値や数式を書くと
   `vm` を外す（`Book::cell_mut`。エラーを返す数式を書いても画像ではない）。`vm` はセルが持つので、行・列の挿入・削除では画像もセルと一緒に動く。
@@ -443,8 +443,9 @@ spreadsheet-core の README、保存で落ちるものは `docs/design/save-fide
 - **モデルから読めるようにしたもの**: xljs がファイルを開き直して読んでいたもの・保存後に書き換えていたもの
   （標準のフォント `Workbook::default_font` / `set_default_font`、テーブルスタイル `table_styles` / `differential_format`、ページ設定の
   `has_fit_to_width`・`black_and_white`・`page_order`、印刷の枠線 `PrintOptions::grid_lines`、`date1904`）。RAS も同じものを使う。
-- **描画を読む部品（xljs と RAS が共用）**: 描画・グラフ・VML・テーマなどの部品を読む小さな XML の木 `xml_tree`（`Node`。深さ 256 より下は捨てる。
-  `parse` は整形式のみ、`parse_partial` は読めたところまで、`parse_lenient` は終了タグを開始タグと照らさない＝VML 用）と、それを読む `drawingml`:
+- **描画を読む部品（xljs と RAS が共用）**: 描画・グラフ・VML・テーマなどの部品は、保存にも使う XML の木 `tree::Tree` で読み、
+  局所名で見る `Element` で読む（深さ 256 より下は捨てる。`Tree::read` は整形式のみ、`Tree::read_partial` は読めたところまで、`Tree::read_lenient` は
+  終了タグを開始タグと照らさない＝VML 用。2026-12-13 までは別の小さな木 `xml_tree` だった）。それを読むのが `drawingml`:
   図形の形（`geometry`。既定の形・ワードアートの文字の変形・フリーフォーム → SVG のパス。定義は `src/drawingml/presets.zip`、`tools/preset-shapes/make.py` で作る）、
   色（`color`。テーマ・修飾・塗り・図形のスタイル）、アンカーと変形（`anchor`）、グラフの自動の色・`c:spPr` の色・系列の参照とキャッシュ（`chart`）、
   部品のリレーション（`package`。プログラムは `Package::xml` だけを実装する）、シートのフォームコントロールと ActiveX コントロール

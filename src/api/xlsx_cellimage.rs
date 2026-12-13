@@ -7,16 +7,11 @@
 //! xl/media. Formulas that refer to such a cell (`=B2`) show the picture
 //! too; Excel saves them with a `vm` of their own.
 //!
-//! umya-spreadsheet (spreadsheet-core) keeps the `vm` of the cells and writes the
-//! rich values back as they were, without looking into them; what a `vm`
-//! shows is read here.
+//! spreadsheet-core keeps the `vm` of the cells and the rich values as they
+//! were read, and reads the pictures of them (`Workbook::cell_pictures`,
+//! `Workbook::rich_value_of`).
 
-use std::collections::HashMap;
-use std::io::Cursor;
-
-use umya_spreadsheet::drawingml::package::relationships;
-
-use super::xlsx_chart::{Node, parse};
+use umya_spreadsheet::Workbook;
 
 /// A picture of the workbook placed in cells.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,120 +28,46 @@ pub struct CellImage {
 #[derive(Debug, Clone, Default)]
 pub struct CellImages {
     pub images: Vec<CellImage>,
-    /// The picture (index in images) of each block of value metadata: what
-    /// the `vm` of a cell, a 1-based index, refers to.
-    vm: Vec<Option<usize>>,
+    /// The picture (index in images) of each rich value.
+    rich: Vec<Option<usize>>,
 }
 
 impl CellImages {
     /// The picture placed in a cell: its value metadata refers to one, and
     /// the cell still is the error that stands for it (a value or a formula
     /// a script writes takes the metadata off, Book::cell_mut).
-    pub fn of(&self, cell: &umya_spreadsheet::Cell) -> Option<usize> {
+    pub fn of(&self, wb: &Workbook, cell: &umya_spreadsheet::Cell) -> Option<usize> {
         if !matches!(cell.raw_value(), umya_spreadsheet::CellRawValue::Error(_)) {
             return None;
         }
-        self.vm.get((cell.value_meta_index() as usize).checked_sub(1)?).copied().flatten()
+        self.rich.get(wb.rich_value_of(cell)?).copied().flatten()
     }
 
-    pub fn collect(data: &[u8]) -> CellImages {
+    /// The pictures of the workbook, one for each part (cells that show the
+    /// same picture share it).
+    pub fn collect(wb: &Workbook) -> CellImages {
         let mut out = CellImages::default();
-        let Ok(mut zr) = zip::ZipArchive::new(Cursor::new(data)) else { return out };
-        if !zr.file_names().any(|n| n.starts_with("xl/richData/")) {
-            return out;
-        }
-        let mut read = |name: &str| crate::zippart::read_any_case(&mut zr, name);
-        let xml = |b: Option<Vec<u8>>| b.and_then(|b| parse(&b));
-        // The parts by the type of their relationship from the workbook.
-        let wb_rels = rels(xml(read("xl/_rels/workbook.xml.rels")).as_ref(), "xl");
-        let part = |suffix: &str, default: &str| {
-            wb_rels.values().find(|(t, _)| t.rsplit('/').next() == Some(suffix)).map(|(_, p)| p.clone()).unwrap_or_else(|| default.to_string())
-        };
-        let (meta_part, rv_part, st_part, rel_part) = (
-            part("sheetMetadata", "xl/metadata.xml"),
-            part("rdRichValue", "xl/richData/rdrichvalue.xml"),
-            part("rdRichValueStructure", "xl/richData/rdrichvaluestructure.xml"),
-            part("richValueRel", "xl/richData/richValueRel.xml"),
-        );
-        let (Some(meta), Some(rv), Some(st)) = (xml(read(&meta_part)), xml(read(&rv_part)), xml(read(&st_part))) else { return out };
-        // richValueRel.xml: the pictures by position.
-        let rel_dir = rel_part.rsplit_once('/').map(|x| x.0).unwrap_or("");
-        let rel_file = rel_part.rsplit('/').next().unwrap_or("");
-        let pic_rels = rels(xml(read(&format!("{rel_dir}/_rels/{rel_file}.rels"))).as_ref(), rel_dir);
-        let pictures: Vec<Option<String>> = xml(read(&rel_part))
-            .map(|r| r.all("rel").map(|x| x.attr("id").and_then(|id| pic_rels.get(id)).map(|(_, p)| p.clone())).collect())
-            .unwrap_or_default();
-        // The structures' types and key names.
-        let structs: Vec<(String, Vec<String>)> = st.all("s").map(|s| (s.attr("t").unwrap_or("").to_string(), s.all("k").map(|k| k.attr("n").unwrap_or("").to_string()).collect())).collect();
-        // Rich value -> picture (index in out.images).
-        let mut by_part: HashMap<String, usize> = HashMap::new();
-        let mut rich: Vec<Option<usize>> = Vec::new();
-        for v in rv.all("rv") {
-            let Some((kind, keys)) = v.attr("s").and_then(|s| s.parse::<usize>().ok()).and_then(|s| structs.get(s)) else {
-                rich.push(None);
+        let mut by_part: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for p in wb.cell_pictures() {
+            let Some(p) = p else {
+                out.rich.push(None);
                 continue;
             };
-            let vals: Vec<&str> = v.all("v").map(|x| x.text.as_str()).collect();
-            let get = |key: &str| keys.iter().position(|k| k == key).and_then(|i| vals.get(i).copied());
-            let alt = get("Text").unwrap_or("").to_string();
-            let img = match get("_rvRel:LocalImageIdentifier").and_then(|i| i.trim().parse::<usize>().ok()) {
-                Some(i) => {
-                    let Some(p) = pictures.get(i).cloned().flatten() else {
-                        rich.push(None);
-                        continue;
-                    };
-                    match by_part.get(&p) {
-                        Some(&k) => Some(k),
-                        None => {
-                            let data = read(&p).unwrap_or_default();
-                            let mime = if data.is_empty() { None } else { image_mime(&p) };
-                            out.images.push(CellImage { mime, data, alt });
-                            by_part.insert(p, out.images.len() - 1);
-                            Some(out.images.len() - 1)
-                        }
-                    }
-                }
+            if p.name.is_empty() {
                 // IMAGE("https://..."): the picture is not in the file.
-                None if kind == "_webImage" => {
-                    out.images.push(CellImage { mime: None, data: Vec::new(), alt });
-                    Some(out.images.len() - 1)
-                }
-                None => None,
-            };
-            rich.push(img);
+                out.images.push(CellImage { mime: None, data: Vec::new(), alt: p.alt });
+                out.rich.push(Some(out.images.len() - 1));
+                continue;
+            }
+            let i = *by_part.entry(p.name.clone()).or_insert_with(|| {
+                let mime = if p.data.is_empty() { None } else { image_mime(&p.name) };
+                out.images.push(CellImage { mime, data: p.data, alt: p.alt });
+                out.images.len() - 1
+            });
+            out.rich.push(Some(i));
         }
-        // metadata.xml: vm (1-based) -> valueMetadata bk -> rc t (1-based
-        // metadataType) v (0-based) -> futureMetadata XLRICHVALUE bk -> rvb i.
-        let types: Vec<&str> = meta.child("metadataTypes").map(|t| t.all("metadataType").map(|x| x.attr("name").unwrap_or("")).collect()).unwrap_or_default();
-        let Some(rv_type) = types.iter().position(|t| *t == "XLRICHVALUE").map(|i| i + 1) else { return out };
-        let future: Vec<Option<usize>> = meta
-            .all("futureMetadata")
-            .find(|f| f.attr("name") == Some("XLRICHVALUE"))
-            .map(|f| f.all("bk").map(|bk| bk.find("rvb").and_then(|r| r.attr("i")).and_then(|i| i.parse().ok())).collect())
-            .unwrap_or_default();
-        let vm: Vec<Option<usize>> = meta
-            .child("valueMetadata")
-            .map(|m| {
-                m.all("bk")
-                    .map(|bk| {
-                        let rc = bk.child("rc")?;
-                        if rc.attr("t")?.parse::<usize>().ok()? != rv_type {
-                            return None;
-                        }
-                        let f = future.get(rc.attr("v")?.parse::<usize>().ok()?).copied().flatten()?;
-                        rich.get(f).copied().flatten()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.vm = vm;
         out
     }
-}
-
-/// The relationships of a .rels part: id -> (type, part).
-fn rels(root: Option<&Node>, dir: &str) -> HashMap<String, (String, String)> {
-    root.map(|r| relationships(r, dir)).unwrap_or_default()
 }
 
 /// The type of a picture by the extension of its name; None for those
@@ -165,9 +86,9 @@ pub(super) fn image_mime(part: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::collections::HashMap;
+    use std::io::{Cursor, Read};
 
-    use super::*;
     use crate::api::xlsx::{Book, open_bytes};
 
     fn book() -> (Vec<u8>, Book) {
@@ -189,7 +110,7 @@ mod tests {
     }
 
     fn picture(b: &Book, sheet: &str, at: (u32, u32)) -> Option<usize> {
-        b.cell_images.of(b.sheet(sheet).unwrap().cell(at)?)
+        b.cell_images.of(&b.wb, b.sheet(sheet).unwrap().cell(at)?)
     }
 
     #[test]
@@ -201,7 +122,7 @@ mod tests {
         assert_eq!(picture(&b, "商品", (1, 2)), None);
         assert_eq!(picture(&b, "参照", (1, 2)), Some(1));
         // They go with their cells.
-        b.sheet_mut("商品").unwrap().insert_new_row(3, 2);
+        crate::api::xlsx_edit::edit_lines(&mut b, "商品", crate::api::xlsx_edit::Lines { columns: false, at: 3, count: 2, insert: true }).unwrap();
         assert_eq!(picture(&b, "商品", (2, 2)), Some(0));
         assert_eq!(picture(&b, "商品", (2, 3)), None);
         assert_eq!(picture(&b, "商品", (2, 5)), Some(1));

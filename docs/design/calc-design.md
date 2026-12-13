@@ -31,7 +31,9 @@ gridcraft を使う。元のリポジトリへの依存ではなく、写した�
 
 ## 3. エンジンとブック
 
-ブックは spreadsheet-core が持ち、エンジンはセルを spreadsheet-core から直に読む（gridcraft-calc の `Cells`・`Outline` トレイトを `xlsx_calc.rs` の `Grid` / `GridRef` が spreadsheet-core の上に実装する。RAS の `book/grid.rs` と同じ形。RAS のロードマップの 76）。
+ブックは spreadsheet-core が持ち、エンジンはセルを spreadsheet-core から直に読む（gridcraft-calc の `BookRead`・`BookWrite` トレイトを `xlsx_calc.rs` の `Grid` / `GridRef` が spreadsheet-core の上に実装する）。
+セルでないもの（シート・名前・テーブル・結合セル・フィルター・非表示の行・書式・保護・ふりがな）は、RAS と共用する spreadsheet-core の `spreadsheet-calc`（`calc/`）の `Info` が、尋ねられるたびにブックから答える（`BookInfo`。xljs の `Grid` / `GridRef` はそこへ回すだけ）。
+RAS は計算の結果をすぐセルに書く `spreadsheet_calc::Grid` を使うが、xljs は `book.calculate()` まで保存値を変えない（下の `pending`）ので、セルの読み書きは自分の `Grid` / `GridRef` で行う。
 エンジンが自分で持つのは、ブックから作り直せるもの（解析した数式・依存関係のグラフ）と、保存するまでファイルに置き場のないものだけ（`State`）。
 
 | 持つもの | 中身 |
@@ -42,14 +44,14 @@ gridcraft を使う。元のリポジトリへの依存ではなく、写した�
 | ファイルに書けないエラー（`extra`） | `#SPILL!`・`#CALC!`・循環参照など。ファイルには書ける形（`#VALUE!`、循環参照は保存値のまま）で入り、エンジンはこちらを読む |
 | スピルした値と範囲（`spill`・`spill_ranges`） | 配列数式・スピルする数式が埋める値。`store` が普通のセルとして書く |
 | ファイルの上の配列の範囲（`filled`） | 前回の `store`（はじめは開いたとき）にファイルの配列が埋めていた範囲。その中の値のセルは数式の結果なので、エンジンからは見えない（代わりに `spill` を読む） |
-| 名前・テーブル・結合セル・フィルター（`Look`） | はじめて計算が要るときに spreadsheet-core から読む。変えるのは `sheet_mut` だけなので、そのときエンジンごと捨てる。非表示の行・列の幅・書式（`CELL` 関数）・保護は spreadsheet-core を直に読む |
 
 `pending` を使うのは、`book.calculate()` を呼ぶまで数式の結果を `cell.value` に入れない（d.ts に書いた動き）ため。
 `cell.calc()`・条件付き書式・印刷の前の計算は、依存する数式を計算し直すが、保存値は `calculate()` か印刷まで変えない。
 
 エンジンは `Book::calc` に持ち、ブックを閉じるか、追えない変更（`calc_reset`）があるまで使い回す。
 以前はセル・名前・テーブルをエンジンのモデル（`gridcraft_model::Workbook`）に写していた（開くときにセルの数だけの時間とメモリ）。
-フィルターの条件は今もエンジンに渡さず、フィルターの範囲の中で隠れている行を「フィルターで隠れた行」とみなす（spreadsheet-core は `FilterColumn::criteria` で読める）。
+名前・テーブル・結合セル・フィルターも写さない（`spreadsheet_calc::Info` がその都度ブックから答える）。フィルターで隠れた行は、条件のある列（`FilterColumn::is_filtered`）を持つフィルター・テーブルの範囲の中の、隠れた行（以前の xljs は、範囲の中に隠れた行があれば条件があるとみなしていた）。
+`PHONETIC` のふりがなは、エンジンがセルごとに尋ね、`Info` がそのセルの `rPh` と `phoneticPr`（なければシートのもの）から答える（以前は文字列ごとの表で、同じ文字列で読みの違うセルが先に見つかった読みになっていた）。
 
 ### 数式の読み方
 
@@ -59,7 +61,8 @@ gridcraft を使う。元のリポジトリへの依存ではなく、写した�
 - **配列数式**（`t="array"`、`ref` あり）: `cm` 属性がなければ Ctrl+Shift+Enter の配列数式で、`ref` の範囲を埋める。`cm` があればスピルする数式。どちらも、範囲の先頭以外のセルにファイルが持っている値は、エンジンの「スピルした値」として読み、セルとしては見せない（`filled`。セルに見えるとスピルを妨げる）。
 - **それ以外の数式**: 動的配列のメタデータ（`cm`）がない数式を、Excel は「暗黙的な交差」で 1 つの値にする。GridCraft の解析（`gridcraft-xlsx-formulas` の `apply_legacy`）で、交差が起きる場所に `@` を入れてから計算する。`=A1:A5` を 3 行目に書けば A3 の値になる。
 - スクリプトが `cell.formula` で書いた数式は、書くときに上の 3 つのどれかの形にして spreadsheet-core のセルに入れる（4 章）。エンジンから見ると、ファイルから読んだ数式と区別がない。
-- ブックの「反復計算を行う」（`calcPr` の `iterate`・`iterateCount`・`iterateDelta`）は、エンジンが spreadsheet-core から読む（`Outline::calc_settings`）。有効なブックでは、循環参照を最大反復回数まで、または変化が設定より小さくなるまで繰り返し計算する。Excel と同じく、計算のたびにいまの値から続ける（`=A1+1` を A1 に書いたブックは、`calculate()` のたびに反復回数だけ増える）。
+- ブックの「反復計算を行う」（`calcPr` の `iterate`・`iterateCount`・`iterateDelta`）は、エンジンが spreadsheet-core から読む（`BookInfo::calc_settings`。`spreadsheet_calc::Info` が `calcPr` から答える）。有効なブックでは、循環参照を最大反復回数まで、または変化が設定より小さくなるまで繰り返し計算する。Excel と同じく、計算のたびにいまの値から続ける（`=A1+1` を A1 に書いたブックは、`calculate()` のたびに反復回数だけ増える）。
+- 「表示桁数で計算する」で保存されたブック（`calcPr` の `fullPrecision="0"`）は、その精度で計算する。計算方法が「手動」のブックでも、`cell.calc()`・印刷の前の計算は書き換えたセルに依存する数式を計算する（`Calc::calculate_changed`。スクリプトはいまの値を求めているので）。
 
 ### 計算しない数式
 
@@ -99,7 +102,7 @@ Excel が開いたときに計算してスピルさせる（数式を書いた�
 動的配列のない Excel（2019 以前）では、`cm` の付いた数式は Ctrl+Shift+Enter の配列数式（`{=...}`）として開く。
 
 判定には名前の定義とテーブルが要る（名前が範囲を指すか、`[@列]` がどのテーブルか）。セルは要らないので、エンジンとは別に、
-spreadsheet-core から読んだ名前・テーブル（`Look`）と解析した名前の控え（`Names`）を `Book::shape`（`Shape`）に持ち、`Outlined` が `Outline` として答える。エンジンと同じとき（`calc_reset`）に捨てる。
+名前・テーブルは `spreadsheet_calc::Info` がブックから答え（`BookInfo`）、解析した名前の控え（`Names`）だけを `Book::shape`（`Shape`）に持つ。エンジンと同じとき（`calc_reset`）に捨てる。
 
 ### 読む（`formula_shown`）
 
@@ -212,7 +215,7 @@ GridCraft は英語の Excel を基準にしている。次のところを変え
 ### 漢数字（`[DBNum1]`・`[DBNum2]`・`[DBNum3]`）
 
 数字の書き方は `gridcraft-core` の `kanji.rs`（xljs が足したファイル）にまとめ、`TEXT()`（`gridcraft-numfmt`）・`NUMBERSTRING`・
-セルの表示（`src/api/numfmt.rs`。`cell.text` と印刷）が同じものを使う。
+セルの表示（`cell.text` と印刷。`src/api/numfmt.rs` は `gridcraft-numfmt` を呼ぶだけ）が同じものを使う。
 
 | 表示形式 | 12345 | 書き方 |
 |---|---|---|
@@ -248,7 +251,7 @@ Excel の実機で確かめられていないところ（調べのつく資料�
 - `#SPILL!`・`#CALC!` はファイルが持てない（spreadsheet-core のエラーは Excel 2007 の 8 種類）。Excel と同じく `#VALUE!` として保存し、`cell.value` もそうなる。
 - 複数のセルに入力した Ctrl+Shift+Enter の配列数式は、スクリプトからは書けない（読んだものは保存し、計算する）。先頭以外のセルの `cell.formula` は `null`。
 - 反復計算の途中の値を使う `cell.calc()` は、いまの値から 1 回だけ計算した結果を返す（`calculate()` は設定の回数まで繰り返す）。
-- 「表示桁数で計算する」は使わない（既定の結果になる）。`CELL("format")`・`CELL("width")`・`CELL("protect")` は spreadsheet-core のセルの書式・列の幅・シートの保護を読む。
+- `CELL("format")`・`CELL("width")`・`CELL("protect")` は spreadsheet-core のセルの書式・列の幅・シートの保護を読む。
 - 条件付き書式・印刷範囲の数式は、エンジンが見ているセルの値（まだ保存していない結果を含む）で計算する（`eval_at`・`eval_area`）。
 
 ## 11. 検証

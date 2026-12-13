@@ -14,10 +14,11 @@ use umya_spreadsheet::drawingml::EMU_PT;
 use umya_spreadsheet::drawingml::anchor::{Anchor, Xfrm, anchor_of, xfrm};
 use umya_spreadsheet::drawingml::color::{alpha_of, color_of, fill_color, style_ref};
 use umya_spreadsheet::drawingml::geometry as geom;
+use umya_spreadsheet::drawingml::model::SheetDrawing;
 use umya_spreadsheet::drawingml::package::Package;
 
 use super::xlsx::Book;
-use super::xlsx_chart::{ChartParts, Node};
+use super::xlsx_chart::Element;
 use super::xlsx_print::{esc, font_family, n};
 
 /// One object of a sheet's drawing.
@@ -35,7 +36,7 @@ pub struct DrawObj {
 
 /// What drawing a shape needs.
 struct Ctx<'a> {
-    parts: &'a ChartParts,
+    parts: &'a SheetDrawing,
     rels: HashMap<String, (String, String)>,
     theme: HashMap<String, String>,
     font: (String, f64),
@@ -43,28 +44,21 @@ struct Ctx<'a> {
 }
 
 /// The objects of a sheet's drawing in drawing order (later ones on top),
-/// or None when the workbook has no drawing parts (a new workbook).
+/// as the model has them now; None when the sheet has no drawing.
 ///
 /// size gives the size (pt) of an anchor's box on the sheet.
 pub fn sheet_drawing(b: &Book, sheet: &str, ids: &std::cell::Cell<usize>, size: &dyn Fn(&Anchor) -> Option<(f64, f64)>) -> Option<Vec<DrawObj>> {
-    let parts = b.charts.as_ref()?;
-    if parts.files.is_empty() {
-        return None;
-    }
+    let parts = &super::xlsx_chart::sheet_parts(b, sheet)?;
     let mut out = Vec::new();
-    let Some(sheet_part) = parts.sheet_part(sheet) else { return Some(out) };
-    let mut drawings: Vec<String> = parts.rels(&sheet_part).into_values().filter(|(t, _)| t.ends_with("/drawing")).map(|(_, p)| p).collect();
-    drawings.sort();
     let theme = parts.theme_colors();
     let mut chart = 0;
-    for d in drawings {
-        let Some(drawing) = parts.xml(&d) else { continue };
-        let ctx = Ctx { parts, rels: parts.rels(&d), theme: theme.clone(), font: b.default_font.clone(), ids };
-        for a in drawing.children.iter().filter(|c| c.name.ends_with("Anchor")) {
+    if let Some(drawing) = parts.drawing() {
+        let ctx = Ctx { parts, rels: parts.drawing_rels(), theme, font: b.default_font.clone(), ids };
+        for a in drawing.elements().filter(|c| c.name().ends_with("Anchor")) {
             // Charts in the order of sheet_charts (xlsx_chart::each_chart).
             if let Some(frame) = a.find("graphicFrame")
                 && let Some(data) = frame.find("graphicData")
-                && let Some(id) = data.children.iter().find(|c| c.name == "chart").and_then(|c| c.attr("id"))
+                && let Some(id) = data.elements().find(|c| c.name() == "chart").and_then(|c| c.attr("id"))
                 && ctx.rels.contains_key(id)
             {
                 out.push(DrawObj { anchor: anchor_of(a), drawn: Drawn::Chart(chart) });
@@ -74,9 +68,9 @@ pub fn sheet_drawing(b: &Book, sheet: &str, ids: &std::cell::Cell<usize>, size: 
             if a.child("clientData").and_then(|c| c.attr("fPrintsWithSheet")) == Some("0") {
                 continue;
             }
-            let Some(obj) = a.children.iter().find(|c| matches!(c.name.as_str(), "sp" | "cxnSp" | "grpSp" | "pic")).or_else(|| {
+            let Some(obj) = a.elements().find(|c| matches!(c.name(), "sp" | "cxnSp" | "grpSp" | "pic")).or_else(|| {
                 // Shapes that newer Excel wraps in mc:AlternateContent.
-                a.find("Fallback").and_then(|f| f.children.iter().find(|c| matches!(c.name.as_str(), "sp" | "cxnSp" | "grpSp" | "pic")))
+                a.find("Fallback").and_then(|f| f.elements().find(|c| matches!(c.name(), "sp" | "cxnSp" | "grpSp" | "pic")))
             }) else {
                 continue;
             };
@@ -96,8 +90,8 @@ pub fn sheet_drawing(b: &Book, sheet: &str, ids: &std::cell::Cell<usize>, size: 
 /// fills its container (a top-level object, sized by its anchor); in a
 /// group, place is its box as fractions of the group's box. size is the
 /// object's size in pt.
-fn object_html(ctx: &Ctx, obj: &Node, place: Option<(f64, f64, f64, f64)>, size: Option<(f64, f64)>) -> String {
-    let nv = obj.children.iter().find(|c| c.name.starts_with("nv")).and_then(|c| c.child("cNvPr"));
+fn object_html(ctx: &Ctx, obj: Element<'_>, place: Option<(f64, f64, f64, f64)>, size: Option<(f64, f64)>) -> String {
+    let nv = obj.elements().find(|c| c.name().starts_with("nv")).and_then(|c| c.child("cNvPr"));
     if nv.and_then(|c| c.attr("hidden")).is_some_and(|h| h == "1" || h == "true") {
         return String::new();
     }
@@ -113,12 +107,12 @@ fn object_html(ctx: &Ctx, obj: &Node, place: Option<(f64, f64, f64, f64)>, size:
     }
     // The shape's effects (shadow, glow, reflection) on all of it, its text
     // too (as Excel shows them on the text of a shape without fill).
-    if obj.name != "grpSp" {
+    if obj.name() != "grpSp" {
         let fx = obj.child("spPr").and_then(|p| p.child("effectLst"));
         style.push_str(&effect_css(fx, &ctx.theme, x.rot));
         style.push_str(&reflect_css(fx));
     }
-    let inner = match obj.name.as_str() {
+    let inner = match obj.name() {
         "grpSp" => group_html(ctx, obj, &x, w, h),
         "pic" => picture_html(ctx, obj, &x),
         _ => shape_html(ctx, obj, &x, w, h),
@@ -129,11 +123,11 @@ fn object_html(ctx: &Ctx, obj: &Node, place: Option<(f64, f64, f64, f64)>, size:
     format!("<div class=\"xljs-shape\" style=\"{style}\">{inner}</div>")
 }
 
-fn group_html(ctx: &Ctx, g: &Node, x: &Xfrm, w: f64, h: f64) -> String {
+fn group_html(ctx: &Ctx, g: Element<'_>, x: &Xfrm, w: f64, h: f64) -> String {
     // Children are in the group's child coordinates (chOff, chExt).
     let (cw, ch) = (if x.ch_ext.0 > 0.0 { x.ch_ext.0 } else { x.ext.0.max(0.01) }, if x.ch_ext.1 > 0.0 { x.ch_ext.1 } else { x.ext.1.max(0.01) });
     let mut out = String::new();
-    for c in g.children.iter().filter(|c| matches!(c.name.as_str(), "sp" | "cxnSp" | "grpSp" | "pic")) {
+    for c in g.elements().filter(|c| matches!(c.name(), "sp" | "cxnSp" | "grpSp" | "pic")) {
         let Some(cx) = xfrm(c) else { continue };
         let place = ((cx.off.0 - x.ch_off.0) / cw, (cx.off.1 - x.ch_off.1) / ch, cx.ext.0 / cw, cx.ext.1 / ch);
         out.push_str(&object_html(ctx, c, Some(place), Some((cx.ext.0 * w / cw, cx.ext.1 * h / ch))));
@@ -144,15 +138,15 @@ fn group_html(ctx: &Ctx, g: &Node, x: &Xfrm, w: f64, h: f64) -> String {
     out
 }
 
-fn picture_html(ctx: &Ctx, pic: &Node, x: &Xfrm) -> String {
+fn picture_html(ctx: &Ctx, pic: Element<'_>, x: &Xfrm) -> String {
     // An SVG picture is a PNG fallback in a:blip (rendered small, at the
     // picture's size on screen) with the SVG itself in the blip's extension
     // (asvg:svgBlip); use the SVG so that it stays sharp in a PDF.
     let blip = pic.find("blip");
-    let found = |b: Option<&Node>| {
+    let found = |b: Option<Element<'_>>| {
         let id = b?.attr("embed")?;
         let (_, part) = ctx.rels.get(id)?;
-        Some((part, ctx.parts.files.get(part)?))
+        Some((part, ctx.parts.bytes(part)?))
     };
     let Some((part, data)) = found(blip.and_then(|b| b.find("svgBlip"))).or_else(|| found(blip)) else { return String::new() };
     let Some(mime) = super::xlsx_cellimage::image_mime(part) else { return String::new() };
@@ -161,7 +155,7 @@ fn picture_html(ctx: &Ctx, pic: &Node, x: &Xfrm) -> String {
         svg = svg_stretched(data);
         svg.as_slice()
     } else {
-        data.as_slice()
+        data
     };
     let flip = if x.flip_h || x.flip_v { format!("transform:scale({},{});", if x.flip_h { -1 } else { 1 }, if x.flip_v { -1 } else { 1 }) } else { String::new() };
     format!(
@@ -204,7 +198,7 @@ fn svg_stretched(data: &[u8]) -> Vec<u8> {
 }
 
 /// An arrowhead of a line end (headEnd / tailEnd), as an SVG marker.
-fn marker(end: Option<&Node>, color: &str, id: &str, width: f64) -> Option<String> {
+fn marker(end: Option<Element<'_>>, color: &str, id: &str, width: f64) -> Option<String> {
     let e = end?;
     let kind = e.attr("type")?;
     let size = |k: &str| match e.attr(k) {
@@ -231,7 +225,7 @@ fn marker(end: Option<&Node>, color: &str, id: &str, width: f64) -> Option<Strin
     ))
 }
 
-fn dash(ln: Option<&Node>, width: f64) -> String {
+fn dash(ln: Option<Element<'_>>, width: f64) -> String {
     let Some(d) = ln.and_then(|l| l.child("prstDash")).and_then(|p| p.attr("val")) else { return String::new() };
     let k = width.max(0.5);
     let pattern: &[f64] = match d {
@@ -248,14 +242,14 @@ fn dash(ln: Option<&Node>, width: f64) -> String {
     format!(" stroke-dasharray=\"{}\"", v.join(" "))
 }
 
-fn shape_html(ctx: &Ctx, sp: &Node, x: &Xfrm, w: f64, h: f64) -> String {
+fn shape_html(ctx: &Ctx, sp: Element<'_>, x: &Xfrm, w: f64, h: f64) -> String {
     let props = sp.child("spPr");
     let geom = if let Some(g) = props.and_then(|p| p.child("prstGeom")) {
         // Presets that are not defined are drawn as their rectangle.
         geom::preset(g.attr("prst").unwrap_or("rect"), Some(g), w, h).or_else(|| geom::preset("rect", None, w, h))
     } else if let Some(g) = props.and_then(|p| p.child("custGeom")) {
         Some(geom::custom(g, w, h))
-    } else if sp.name == "cxnSp" {
+    } else if sp.name() == "cxnSp" {
         geom::preset("line", None, w, h)
     } else {
         None
@@ -344,7 +338,7 @@ fn shape_html(ctx: &Ctx, sp: &Node, x: &Xfrm, w: f64, h: f64) -> String {
 /// maybe a text warp (bodyPr's prstTxWarp): its lines are put in a
 /// .xljs-warp box with the warp's paths, and the print page lays the
 /// characters out along them (warpText in print-page.js).
-fn text_html(ctx: &Ctx, sp: &Node, tx: &Node, bx: (f64, f64, f64, f64), size: (f64, f64), rot: f64) -> String {
+fn text_html(ctx: &Ctx, sp: Element<'_>, tx: Element<'_>, bx: (f64, f64, f64, f64), size: (f64, f64), rot: f64) -> String {
     let body = tx.child("bodyPr");
     let ins = |k: &str, d: f64| body.and_then(|b| b.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d) / EMU_PT;
     let (l, t, r, b) = (bx.0 + ins("lIns", 91440.0), bx.1 + ins("tIns", 45720.0), bx.2 + ins("rIns", 91440.0), bx.3 + ins("bIns", 45720.0));
@@ -362,7 +356,7 @@ fn text_html(ctx: &Ctx, sp: &Node, tx: &Node, bx: (f64, f64, f64, f64), size: (f
     let mut any = false;
     // The reflection of the text (of its first run with one).
     let mut reflect = String::new();
-    for p in tx.all("p") {
+    for p in tx.children("p") {
         let ppr = p.child("pPr");
         let algn = ppr.and_then(|x| x.attr("algn")).or_else(|| lst.and_then(|x| x.attr("algn")));
         let align = match algn {
@@ -377,10 +371,10 @@ fn text_html(ctx: &Ctx, sp: &Node, tx: &Node, bx: (f64, f64, f64, f64), size: (f
             let _ = write!(runs, "{}&nbsp;", esc(bu));
         }
         let mut size_last = def.and_then(|d| d.attr("sz")).and_then(|v| v.parse::<f64>().ok()).map(|v| v / 100.0);
-        for c in &p.children {
-            match c.name.as_str() {
+        for c in p.elements() {
+            match c.name() {
                 "r" | "fld" => {
-                    let s = c.child("t").map(|t| t.text.clone()).unwrap_or_default();
+                    let s = c.child("t").map(|t| t.text().clone()).unwrap_or_default();
                     if s.is_empty() {
                         continue;
                     }
@@ -447,7 +441,7 @@ fn text_html(ctx: &Ctx, sp: &Node, tx: &Node, bx: (f64, f64, f64, f64), size: (f
     format!("<div style=\"{style}\">{paras}</div>")
 }
 
-fn run_css(ctx: &Ctx, rpr: Option<&Node>, def: Option<&Node>, base_color: &str, rot: f64) -> String {
+fn run_css(ctx: &Ctx, rpr: Option<Element<'_>>, def: Option<Element<'_>>, base_color: &str, rot: f64) -> String {
     let get = |k: &str| rpr.and_then(|x| x.attr(k)).or_else(|| def.and_then(|x| x.attr(k)));
     let mut css = String::new();
     if let Some(sz) = get("sz").and_then(|v| v.parse::<f64>().ok()) {
@@ -477,7 +471,7 @@ fn run_css(ctx: &Ctx, rpr: Option<&Node>, def: Option<&Node>, base_color: &str, 
     if let Some(spc) = get("spc").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v != 0.0) {
         let _ = write!(css, "letter-spacing:{}pt;", n(spc / 100.0));
     }
-    let face = |n0: Option<&Node>| -> Option<String> {
+    let face = |n0: Option<Element<'_>>| -> Option<String> {
         let n0 = n0?;
         for k in ["ea", "latin"] {
             if let Some(f) = n0.child(k).and_then(|c| c.attr("typeface"))
@@ -506,19 +500,19 @@ fn run_css(ctx: &Ctx, rpr: Option<&Node>, def: Option<&Node>, base_color: &str, 
 
 /// The fill of a run's characters: a color, a gradient (as the background
 /// of the text) or none (only the outline shows).
-fn text_fill(rpr: Option<&Node>, def: Option<&Node>, theme: &HashMap<String, String>, base_color: &str) -> String {
-    fn fill(r: Option<&Node>) -> Option<&Node> {
-        r?.children.iter().find(|c| matches!(c.name.as_str(), "solidFill" | "gradFill" | "noFill" | "pattFill"))
+fn text_fill(rpr: Option<Element<'_>>, def: Option<Element<'_>>, theme: &HashMap<String, String>, base_color: &str) -> String {
+    fn fill(r: Option<Element<'_>>) -> Option<Element<'_>> {
+        r?.elements().find(|c| matches!(c.name(), "solidFill" | "gradFill" | "noFill" | "pattFill"))
     }
     let Some(f) = fill(rpr).or_else(|| fill(def)) else { return String::new() };
-    match f.name.as_str() {
+    match f.name() {
         "noFill" => "color:transparent;".into(),
         "gradFill" => match gradient_css(f, theme) {
             Some(g) => format!("background-image:{g};-webkit-background-clip:text;background-clip:text;color:transparent;"),
             None => String::new(),
         },
         _ => {
-            let f = if f.name == "pattFill" { f.child("fgClr").unwrap_or(f) } else { f };
+            let f = if f.name() == "pattFill" { f.child("fgClr").unwrap_or(f) } else { f };
             match color_of(f, theme) {
                 Some(c) if c != base_color || alpha_of(f) < 1.0 => format!("color:{};", rgba(&c, alpha_of(f))),
                 _ => String::new(),
@@ -537,16 +531,16 @@ fn rgba(color: &str, alpha: f64) -> String {
 }
 
 /// The CSS color of a node with a color (a fill, a gradient stop, an effect).
-fn css_color(node: &Node, theme: &HashMap<String, String>) -> Option<String> {
+fn css_color(node: Element<'_>, theme: &HashMap<String, String>) -> Option<String> {
     Some(rgba(&color_of(node, theme)?, alpha_of(node)))
 }
 
 /// A gradient fill (gradFill) as a CSS gradient: linear at its angle, or
 /// radial from the center of its fillToRect.
-fn gradient_css(g: &Node, theme: &HashMap<String, String>) -> Option<String> {
+fn gradient_css(g: Element<'_>, theme: &HashMap<String, String>) -> Option<String> {
     let mut stops: Vec<(f64, String)> = g
         .child("gsLst")?
-        .all("gs")
+        .children("gs")
         .filter_map(|s| Some((s.attr("pos").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0, css_color(s, theme)?)))
         .collect();
     if stops.is_empty() {
@@ -568,9 +562,9 @@ fn gradient_css(g: &Node, theme: &HashMap<String, String>) -> Option<String> {
 
 /// The glow and outer shadow of an effect list as a CSS filter. rot is the
 /// rotation of the shape (a shadow that does not turn with it is turned back).
-fn effect_css(fx: Option<&Node>, theme: &HashMap<String, String>, rot: f64) -> String {
+fn effect_css(fx: Option<Element<'_>>, theme: &HashMap<String, String>, rot: f64) -> String {
     let Some(fx) = fx else { return String::new() };
-    let emu = |e: &Node, k: &str| e.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / EMU_PT;
+    let emu = |e: Element<'_>, k: &str| e.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / EMU_PT;
     let mut f = Vec::new();
     // The glow first: the shadow falls from the glowing text.
     if let Some(g) = fx.child("glow")
@@ -594,7 +588,7 @@ fn effect_css(fx: Option<&Node>, theme: &HashMap<String, String>, rot: f64) -> S
 
 /// The reflection of an effect list as -webkit-box-reflect (below, fading
 /// from stA at stPos to endA at endPos).
-fn reflect_css(fx: Option<&Node>) -> String {
+fn reflect_css(fx: Option<Element<'_>>) -> String {
     let Some(r) = fx.and_then(|f| f.child("reflection")) else { return String::new() };
     let num = |k: &str, d: f64| r.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
     let (st_a, st_pos, end_a, end_pos) = (num("stA", 100000.0) / 100000.0, num("stPos", 0.0) / 1000.0, num("endA", 0.0) / 100000.0, num("endPos", 100000.0) / 1000.0);
@@ -617,11 +611,9 @@ mod tests {
     #[test]
     fn svg_picture() {
         let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="20px" height="10"><rect width="20" height="10"/></svg>"#;
-        let files = HashMap::from([
-            ("xl/media/image1.png".to_string(), b"PNG".to_vec()),
-            ("xl/media/image2.svg".to_string(), svg.to_vec()),
-        ]);
-        let parts = ChartParts { files };
+        let mut parts = SheetDrawing::default();
+        parts.add_part("xl/media/image1.png", b"PNG".to_vec());
+        parts.add_part("xl/media/image2.svg", svg.to_vec());
         let ids = std::cell::Cell::new(0);
         let rels = HashMap::from([
             ("rId1".to_string(), ("image".to_string(), "xl/media/image1.png".to_string())),
@@ -632,14 +624,14 @@ mod tests {
             br#"<xdr:pic xmlns:xdr="x" xmlns:a="a" xmlns:r="r" xmlns:asvg="s"><xdr:blipFill><a:blip r:embed="rId1"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip r:embed="rId2"/></a:ext></a:extLst></a:blip></xdr:blipFill></xdr:pic>"#,
         )
         .unwrap();
-        let html = picture_html(&ctx, &pic, &Xfrm::default());
+        let html = picture_html(&ctx, pic, &Xfrm::default());
         let b64 = html.split("base64,").nth(1).unwrap().split('"').next().unwrap();
         let out = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
         assert!(html.contains("data:image/svg+xml;"), "{html}");
         assert!(out.contains(r#"height="10" viewBox="0 0 20 10" preserveAspectRatio="none"><rect"#), "{out}");
         // Without the extension: the PNG.
         let pic = super::super::xlsx_chart::parse(br#"<xdr:pic xmlns:xdr="x" xmlns:a="a" xmlns:r="r"><a:blip r:embed="rId1"/></xdr:pic>"#).unwrap();
-        assert!(picture_html(&ctx, &pic, &Xfrm::default()).contains("data:image/png;"));
+        assert!(picture_html(&ctx, pic, &Xfrm::default()).contains("data:image/png;"));
         // An SVG that says how to fit is kept as it is.
         let keep = br#"<svg viewBox="0 0 1 1" preserveAspectRatio="xMidYMid"/>"#;
         assert_eq!(svg_stretched(keep), keep.to_vec());

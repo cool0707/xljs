@@ -25,7 +25,8 @@ use std::io::Cursor;
 use formula::Rect;
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use crate::xml::{self, Node};
+use crate::xml::{Element, Tree};
+use umya_spreadsheet::tree::Node;
 
 use crate::{Error, Result, err, t};
 
@@ -95,10 +96,12 @@ struct FormulaGroup {
 }
 
 /// A rule over ranges (an input rule or a conditional format), with the
-/// cell its formulas are relative to.
+/// cell its formulas are relative to: its element (`node`) of the part of
+/// its sheet `part` ([`Sheet::parts`]).
 #[derive(Debug, Clone)]
 struct Rule {
     rects: Vec<Rect>,
+    part: usize,
     node: Node,
 }
 
@@ -109,6 +112,9 @@ struct Sheet {
     formulas: Vec<FormulaGroup>,
     validations: Vec<Rule>,
     conditional: Vec<Rule>,
+    /// What the rules are read of: the sheet's `dataValidations`,
+    /// `conditionalFormatting` and `extLst`.
+    parts: Vec<Tree>,
     charts: Vec<chart::Chart>,
     // For the columns of the tables (read only when they are asked for):
     /// The cells with a value or a formula, by row and column.
@@ -143,7 +149,8 @@ struct Name {
 pub struct Workbook {
     sheets: Vec<Sheet>,
     names: Vec<Name>,
-    dxfs: Vec<Node>,
+    /// The styles (their `dxf`s: the formats of conditional formats).
+    styles: Option<Tree>,
     theme: rules::Theme,
     date1904: bool,
     /// The shared strings (read with the cells).
@@ -152,6 +159,18 @@ pub struct Workbook {
     formats: Vec<(u32, String)>,
     /// The look of each cell style.
     xfs: Vec<layout::Xf>,
+}
+
+impl Workbook {
+    /// The formats of the conditional formats (`dxf`s of the styles).
+    fn dxfs(&self) -> Vec<Element<'_>> {
+        self.styles
+            .as_ref()
+            .and_then(Tree::top)
+            .and_then(|s| s.child("dxfs"))
+            .map(|d| d.children("dxf").collect())
+            .unwrap_or_default()
+    }
 }
 
 /// Reads the workbook at path (what inc asks for).
@@ -176,6 +195,7 @@ pub fn read(data: &[u8], inc: &Include) -> Result<Workbook> {
         }
         return Err(err!("book.notWorkbook"));
     };
+    let Some(wb) = wb.top() else { return Err(err!("book.notWorkbook")) };
     let rels = pkg.rels("xl/workbook.xml");
     let target = |id: &str| rels.iter().find(|r| r.0 == id).map(|r| r.2.clone());
     let mut out = Workbook {
@@ -183,21 +203,21 @@ pub fn read(data: &[u8], inc: &Include) -> Result<Workbook> {
         ..Default::default()
     };
     if let Some(s) = pkg.xml("xl/styles.xml") {
-        out.dxfs = s.child("dxfs").map(|d| d.children("dxf").cloned().collect()).unwrap_or_default();
-        if values {
-            out.formats = number_formats(&s);
-            out.xfs = layout::xfs(&s);
+        if values && let Some(top) = s.top() {
+            out.formats = number_formats(top);
+            out.xfs = layout::xfs(top);
         }
+        out.styles = Some(s);
     }
     if values {
         let part = rels.iter().find(|r| r.1.ends_with("/sharedStrings")).map(|r| r.2.clone()).unwrap_or_else(|| "xl/sharedStrings.xml".into());
-        if let Some(sst) = pkg.xml(&part) {
+        if let Some(sst) = pkg.xml(&part).as_ref().and_then(Tree::top) {
             out.strings = sst.children("si").map(columns::rich_text).collect();
         }
     }
     let theme_path = rels.iter().find(|r| r.1.ends_with("/theme")).map(|r| r.2.clone()).unwrap_or_else(|| "xl/theme/theme1.xml".into());
-    if let Some(th) = pkg.xml(&theme_path) {
-        out.theme = rules::theme(&th);
+    if let Some(th) = pkg.xml(&theme_path).as_ref().and_then(Tree::top) {
+        out.theme = rules::theme(th);
     }
     if let Some(sheets) = wb.child("sheets") {
         for s in sheets.children("sheet") {
@@ -245,14 +265,15 @@ impl Package<'_> {
         crate::zippart::read_file(self.zr.by_name(real).ok()?)
     }
 
-    fn xml(&mut self, name: &str) -> Option<Node> {
-        self.open(name).and_then(|x| xml::parse_partial(&x))
+    fn xml(&mut self, name: &str) -> Option<Tree> {
+        self.open(name).and_then(|x| Tree::read_partial(&x))
     }
 
     /// The relationships of a part (internal ones): (id, type, part).
     fn rels(&mut self, part: &str) -> Vec<(String, String, String)> {
         let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-        let Some(root) = self.xml(&format!("{dir}/_rels/{file}.rels")) else { return Vec::new() };
+        let Some(tree) = self.xml(&format!("{dir}/_rels/{file}.rels")) else { return Vec::new() };
+        let Some(root) = tree.top() else { return Vec::new() };
         root.children("Relationship")
             .filter(|r| r.attr("TargetMode") != Some("External"))
             .filter_map(|r| {
@@ -271,7 +292,7 @@ impl Package<'_> {
         let mut out = Vec::new();
         for (_, kind, part) in self.rels(sheet) {
             if kind.ends_with("/table")
-                && let Some(t) = self.xml(&part).as_ref().and_then(columns::table)
+                && let Some(t) = self.xml(&part).as_ref().and_then(Tree::top).and_then(columns::table)
             {
                 out.push(t);
             }
@@ -288,24 +309,22 @@ impl Package<'_> {
                 continue;
             }
             let Some(d) = self.xml(&drawing) else { continue };
+            let Some(d) = d.top() else { continue };
             let rels = self.rels(&drawing);
-            for anchor in d.children.iter().filter(|c| c.name.ends_with("Anchor")) {
-                let mut frames = Vec::new();
-                anchor.find_all("graphicFrame", &mut frames);
+            for anchor in d.elements().filter(|c| c.name().ends_with("Anchor")) {
+                let frames = anchor.find_all("graphicFrame");
                 for frame in frames {
-                    let mut refs = Vec::new();
-                    frame.find_all("chart", &mut refs);
+                    let refs = frame.find_all("chart");
                     let Some(id) = refs.first().and_then(|c| c.attr("id")) else { continue };
                     let Some((_, kind, part)) = rels.iter().find(|r| r.0 == id) else { continue };
-                    let Some(root) = self.xml(part) else { continue };
-                    let mut names = Vec::new();
-                    frame.find_all("cNvPr", &mut names);
+                    let Some(tree) = self.xml(part).filter(|t| t.top().is_some()) else { continue };
+                    let names = frame.find_all("cNvPr");
                     let (range, sized) = anchor_range(anchor);
                     out.push(chart::Chart {
                         name: names.first().and_then(|n| n.attr("name")).unwrap_or("").to_string(),
                         range,
                         sized,
-                        root,
+                        tree,
                         ex: kind.ends_with("/chartEx"),
                     });
                 }
@@ -316,7 +335,7 @@ impl Package<'_> {
 }
 
 /// The number format of each cell style (cellXfs): its id and code.
-fn number_formats(styles: &Node) -> Vec<(u32, String)> {
+fn number_formats(styles: Element<'_>) -> Vec<(u32, String)> {
     let custom: HashMap<u32, String> = styles
         .child("numFmts")
         .map(|n| n.children("numFmt").filter_map(|f| Some((f.attr("numFmtId")?.parse().ok()?, f.attr("formatCode").unwrap_or("").to_string()))).collect())
@@ -333,7 +352,7 @@ fn number_formats(styles: &Node) -> Vec<(u32, String)> {
 
 /// The cells a drawing's anchor covers ("L2:S16"), or where it starts
 /// ("L2", false) without its end; "" for an absolute anchor.
-fn anchor_range(a: &Node) -> (String, bool) {
+fn anchor_range(a: Element<'_>) -> (String, bool) {
     match umya_spreadsheet::drawingml::anchor::anchor_cells(a) {
         Some(((c1, r1), Some((c2, r2)))) => (Rect { r1, c1, r2, c2 }.display(), true),
         Some(((c, r), None)) => (Rect::cell(c, r).display(), false),
@@ -341,11 +360,22 @@ fn anchor_range(a: &Node) -> (String, bool) {
     }
 }
 
-/// A cell's formula element as read.
+/// A cell's formula element as read: its text and attributes.
 struct CellFormula {
     col: u32,
     row: u32,
-    f: Node,
+    text: String,
+    attrs: Vec<(String, String)>,
+}
+
+impl CellFormula {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        matches!(self.attr(name), Some("1" | "true"))
+    }
 }
 
 /// Reads the formulas and the rules of a worksheet, streaming through its
@@ -354,7 +384,7 @@ struct CellFormula {
 /// cells that look like a header).
 fn read_sheet(data: &[u8], sh: &mut Sheet, xfs: Option<&[layout::Xf]>) {
     let values = xfs.is_some();
-    let marked = |n: &Node| -> Option<u32> {
+    let marked = |n: Element<'_>| -> Option<u32> {
         let s: u32 = n.attr("s")?.parse().ok()?;
         xfs?.get(s as usize).is_some_and(layout::Xf::marked).then_some(s)
     };
@@ -377,22 +407,24 @@ fn read_sheet(data: &[u8], sh: &mut Sheet, xfs: Option<&[layout::Xf]>) {
         buf.clear();
         match e.local_name().as_ref() {
             b"row" => {
-                let n = xml::element(&e);
+                let t = Tree::of_start(&e);
+                let Some(n) = t.top() else { continue };
                 row = n.attr("r").and_then(|v| v.parse().ok()).unwrap_or(row + 1);
                 col = 0;
                 if n.flag("customFormat", false)
-                    && let Some(s) = marked(&n)
+                    && let Some(s) = marked(n)
                 {
                     sh.row_styles.push((row, s));
                 }
             }
             b"c" => {
-                let n = xml::element(&e);
+                let c = Tree::read_subtree(&mut r, &e, empty);
+                let Some(n) = c.top() else { continue };
                 match n.attr("r").and_then(formula::parse_cell) {
                     Some((c, rr)) => (col, row) = (c, rr),
                     None => col += 1,
                 }
-                let blank = |sh: &mut Sheet, n: &Node| {
+                let blank = |sh: &mut Sheet, n: Element<'_>| {
                     if sh.blanks.len() < layout::MAX_BLANKS
                         && let Some(style) = marked(n)
                     {
@@ -400,41 +432,41 @@ fn read_sheet(data: &[u8], sh: &mut Sheet, xfs: Option<&[layout::Xf]>) {
                     }
                 };
                 if empty {
-                    blank(sh, &n);
+                    blank(sh, n);
                     continue;
                 }
-                let c = xml::subtree(&mut r, n);
-                if let Some(f) = c.child("f") {
-                    cells.push(CellFormula { col, row, f: f.clone() });
+                if let Some(f) = n.child("f") {
+                    let attrs = f.attrs().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+                    cells.push(CellFormula { col, row, text: f.all_text(), attrs });
                 }
                 if values && sh.cut.is_none() {
                     if sh.cells.len() >= columns::MAX_CELLS {
                         sh.cut = Some(row.saturating_sub(1));
-                    } else if let Some(v) = columns::cell(&c, col, row) {
+                    } else if let Some(v) = columns::cell(n, col, row) {
                         sh.cells.push(v);
                     } else {
-                        blank(sh, &c);
+                        blank(sh, n);
                     }
                 }
             }
             b"mergeCell" if values => {
-                if let Some(m) = xml::element(&e).attr("ref").and_then(formula::parse_range) {
+                if let Some(m) = Tree::of_start(&e).top().and_then(|n| n.attr("ref")).and_then(formula::parse_range) {
                     sh.merges.push(m);
                 }
             }
             b"pane" if sh.frozen.is_none() => {
-                let n = xml::element(&e);
+                let t = Tree::of_start(&e);
+                let Some(n) = t.top() else { continue };
                 let y = n.attr("ySplit").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
                 if matches!(n.attr("state"), Some("frozen" | "frozenSplit")) && y >= 1.0 {
                     sh.frozen = Some(y as u32);
                 }
             }
             b"autoFilter" if sh.filter.is_none() => {
-                sh.filter = xml::element(&e).attr("ref").and_then(formula::parse_range);
+                sh.filter = Tree::of_start(&e).top().and_then(|n| n.attr("ref")).and_then(formula::parse_range);
             }
             b"dataValidations" | b"conditionalFormatting" | b"extLst" if !empty => {
-                let n = xml::element(&e);
-                parts.push(xml::subtree(&mut r, n));
+                parts.push(Tree::read_subtree(&mut r, &e, false));
             }
             _ => {}
         }
@@ -447,45 +479,42 @@ fn read_sheet(data: &[u8], sh: &mut Sheet, xfs: Option<&[layout::Xf]>) {
     // conditional format that only adds to one of those (a data bar's
     // details) names it by id and is left out.
     let mut ids = HashSet::new();
-    let mut found = Vec::new();
-    for p in &parts {
-        if p.name != "extLst" {
-            p.find_all("id", &mut found);
+    for p in parts.iter().filter_map(Tree::top) {
+        if p.name() != "extLst" {
+            for n in p.find_all("id") {
+                ids.insert(n.all_text().trim().to_string());
+            }
         }
     }
-    for n in found {
-        ids.insert(n.all_text().trim().to_string());
-    }
-    let sqref = |n: &Node| -> Vec<Rect> {
+    let sqref = |n: Element<'_>| -> Vec<Rect> {
         let s = n.attr("sqref").map(str::to_string).or_else(|| n.child("sqref").map(|s| s.all_text())).unwrap_or_default();
         formula::parse_sqref(&s)
     };
     let mut cf: Vec<(i64, Rule)> = Vec::new();
-    for p in &parts {
-        let mut dvs = Vec::new();
-        let mut cfs = Vec::new();
-        if p.name == "conditionalFormatting" {
-            cfs.push(p);
+    for (part, p) in parts.iter().enumerate() {
+        let Some(p) = p.top() else { continue };
+        let (dvs, cfs) = if p.name() == "conditionalFormatting" {
+            (Vec::new(), vec![p])
         } else {
-            p.find_all("dataValidation", &mut dvs);
-            p.find_all("conditionalFormatting", &mut cfs);
-        }
+            (p.find_all("dataValidation"), p.find_all("conditionalFormatting"))
+        };
         for d in dvs {
-            sh.validations.push(Rule { rects: sqref(d), node: d.clone() });
+            sh.validations.push(Rule { rects: sqref(d), part, node: d.node() });
         }
         for c in cfs {
             let rects = sqref(c);
             for rule in c.children("cfRule") {
-                if p.name == "extLst" && rule.attr("id").is_some_and(|id| ids.contains(id)) {
+                if p.name() == "extLst" && rule.attr("id").is_some_and(|id| ids.contains(id)) {
                     continue;
                 }
                 let priority = rule.attr("priority").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
-                cf.push((priority, Rule { rects: rects.clone(), node: rule.clone() }));
+                cf.push((priority, Rule { rects: rects.clone(), part, node: rule.node() }));
             }
         }
     }
     cf.sort_by_key(|(p, _)| *p);
     sh.conditional = cf.into_iter().map(|(_, r)| r).collect();
+    sh.parts = parts;
 }
 
 /// Groups the formulas of a sheet by shape.
@@ -502,16 +531,16 @@ fn formula_groups(cells: Vec<CellFormula>) -> Vec<FormulaGroup> {
     let mut shared: HashMap<String, usize> = HashMap::new();
     for c in cells {
         let at = (c.col, c.row);
-        let text = c.f.all_text();
-        match c.f.attr("t").unwrap_or("normal") {
+        let text = c.text.clone();
+        match c.attr("t").unwrap_or("normal") {
             "array" | "dataTable" => {
-                let rect = c.f.attr("ref").and_then(formula::parse_range).unwrap_or(Rect::cell(c.col, c.row));
-                let formula = if c.f.attr("t") == Some("dataTable") {
+                let rect = c.attr("ref").and_then(formula::parse_range).unwrap_or(Rect::cell(c.col, c.row));
+                let formula = if c.attr("t") == Some("dataTable") {
                     // {=TABLE(row input, column input)}
-                    let (r1, r2) = (c.f.attr("r1").unwrap_or(""), c.f.attr("r2").unwrap_or(""));
-                    if c.f.flag("dt2D", false) {
+                    let (r1, r2) = (c.attr("r1").unwrap_or(""), c.attr("r2").unwrap_or(""));
+                    if c.flag("dt2D") {
                         format!("TABLE({r1},{r2})")
-                    } else if c.f.flag("dtr", false) {
+                    } else if c.flag("dtr") {
                         format!("TABLE({r1},)")
                     } else {
                         format!("TABLE(,{r1})")
@@ -522,7 +551,7 @@ fn formula_groups(cells: Vec<CellFormula>) -> Vec<FormulaGroup> {
                 groups.push(G { first: at, formula, cells: Vec::new(), array: Some(rect) });
             }
             t => {
-                let si = (t == "shared").then(|| c.f.attr("si").unwrap_or("").to_string());
+                let si = (t == "shared").then(|| c.attr("si").unwrap_or("").to_string());
                 let i = if text.is_empty() {
                     // A cell of a shared formula: the shape of its first cell.
                     match si.as_ref().and_then(|si| shared.get(si)) {
@@ -563,13 +592,14 @@ fn formula_groups(cells: Vec<CellFormula>) -> Vec<FormulaGroup> {
 /// formulas, each relative to its own first cell) as one, over all their
 /// ranges; the first of them gives the order. describe(rule, fmt) turns
 /// a rule into text.
-fn merge_rules(rules: &[Rule], describe: &dyn Fn(&Node, rules::Fmt) -> String) -> Vec<(Vec<Rect>, String)> {
+fn merge_rules(parts: &[Tree], rules: &[Rule], describe: &dyn Fn(Element<'_>, rules::Fmt) -> String) -> Vec<(Vec<Rect>, String)> {
+    let element = |r: &Rule| parts.get(r.part).and_then(|t| t.element(r.node));
     let mut groups: Vec<(Vec<Rect>, usize)> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
     for (i, r) in rules.iter().enumerate() {
-        let Some(first) = r.rects.first() else { continue };
+        let (Some(first), Some(node)) = (r.rects.first(), element(r)) else { continue };
         let base = (first.c1, first.r1);
-        let key = describe(&r.node, &|f: &str| formula::shape(f, base.0, base.1));
+        let key = describe(node, &|f: &str| formula::shape(f, base.0, base.1));
         match by_key.get(&key) {
             Some(&g) => groups[g].0.extend(r.rects.iter().copied()),
             None => {
@@ -585,7 +615,7 @@ fn merge_rules(rules: &[Rule], describe: &dyn Fn(&Node, rules::Fmt) -> String) -
             let from = (r.rects[0].c1, r.rects[0].r1);
             let rects = formula::merge_rects(rects);
             let to = (rects[0].c1, rects[0].r1);
-            let text = describe(&r.node, &|f: &str| code(&format!("={}", formula::display(&formula::shift(f, from, to)))));
+            let text = element(r).map(|node| describe(node, &|f: &str| code(&format!("={}", formula::display(&formula::shift(f, from, to)))))).unwrap_or_default();
             (rects, text)
         })
         .collect()
@@ -674,7 +704,7 @@ pub fn text(file: &str, wb: &Workbook, inc: &Include) -> String {
     }
     if inc.validation {
         let body = per_sheet(wb, &|s| {
-            merge_rules(&s.validations, &|n, fmt| rules::validation(n, fmt, wb.date1904))
+            merge_rules(&s.parts, &s.validations, &|n, fmt| rules::validation(n, fmt, wb.date1904))
                 .into_iter()
                 .map(|(r, d)| format!("{}: {d}", ranges(&r)))
                 .collect()
@@ -709,8 +739,9 @@ pub fn text(file: &str, wb: &Workbook, inc: &Include) -> String {
         part(t!("book.namesTitle", file), None, body, t!("book.namesNone"));
     }
     if inc.conditional {
+        let dxfs = wb.dxfs();
         let body = per_sheet(wb, &|s| {
-            merge_rules(&s.conditional, &|n, fmt| rules::conditional(n, fmt, &wb.dxfs, &wb.theme))
+            merge_rules(&s.parts, &s.conditional, &|n, fmt| rules::conditional(n, fmt, &dxfs, &wb.theme))
                 .into_iter()
                 .map(|(r, d)| format!("{}: {d}", ranges(&r)))
                 .collect()

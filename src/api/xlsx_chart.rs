@@ -4,64 +4,24 @@
 //! cache). The script turns them into a ChartSpec (ExcelChart in
 //! prelude.js).
 //!
-//! The chart parts are read from the xlsx file itself (kept when the
-//! workbook is opened): umya-spreadsheet's model of a chart leaves out
-//! kinds it does not know (stock, surface, the newer chartEx kinds) and
-//! keeps one chart group of each kind.
+//! The chart parts are read as the workbook's model holds them now
+//! (umya-spreadsheet's `SheetDrawing`: the sheet's drawing with the parts it
+//! refers to): every kind, chartEx too, as Excel wrote it.
 
 use std::collections::HashMap;
-use std::io::Cursor;
 
 use serde_json::{Map, Value as J, json};
 use umya_spreadsheet::CellRawValue;
 use umya_spreadsheet::drawingml::anchor::anchor_cells;
 use umya_spreadsheet::drawingml::chart::{AutoColors, DataSource, paint, ref_areas};
+use umya_spreadsheet::drawingml::model::SheetDrawing;
 use umya_spreadsheet::drawingml::package::Package;
 
 use super::xlsx::{Book, date_format_code, format_code, from_serial, parse_ref, style_is_date};
 
-/// The parts of an xlsx file that describe its drawings (charts, shapes,
-/// pictures) and how sheets reach them. Empty when the file has no drawings.
-#[derive(Default, Debug, Clone)]
-pub struct ChartParts {
-    pub(super) files: HashMap<String, Vec<u8>>,
-}
-
-impl ChartParts {
-    pub fn collect(data: &[u8]) -> ChartParts {
-        let mut files = HashMap::new();
-        let Ok(mut zr) = zip::ZipArchive::new(Cursor::new(data)) else { return ChartParts { files } };
-        // Charts, shapes and pictures all live in drawings.
-        if !zr.file_names().any(|n| n.starts_with("xl/drawings/")) {
-            return ChartParts { files };
-        }
-        for i in 0..zr.len() {
-            let Ok(f) = zr.by_index(i) else { continue };
-            let name = f.name().to_string();
-            let keep = name == "xl/workbook.xml"
-                || name == "xl/_rels/workbook.xml.rels"
-                || name.starts_with("xl/worksheets/_rels/")
-                || name.starts_with("xl/drawings/")
-                || name.starts_with("xl/charts/")
-                || name.starts_with("xl/media/")
-                || name.starts_with("xl/theme/");
-            if keep && let Some(b) = crate::zippart::read_file(f) {
-                files.insert(name, b);
-            }
-        }
-        ChartParts { files }
-    }
-}
-
-/// The parts as XML (well-formed only), their relationships, the sheets'
-/// parts and the theme's colors.
-impl Package for ChartParts {
-    fn xml(&self, part: &str) -> Option<Node> {
-        parse(self.files.get(part)?)
-    }
-}
-
-pub(super) use crate::xml::{Node, parse};
+pub(super) use crate::xml::Element;
+#[cfg(test)]
+pub(super) use crate::xml::parse;
 
 // ---- values ----
 
@@ -83,7 +43,7 @@ fn cell_json(b: &Book, c: Option<&umya_spreadsheet::Cell>) -> J {
             }
             json!(f)
         }
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+        raw @ CellRawValue::String(_) => {
             let s = super::xlsx::raw_text(raw);
             if s.is_empty() { J::Null } else { J::String(s.to_string()) }
         }
@@ -144,8 +104,8 @@ fn area_cells(a: &[Area]) -> Vec<(String, u32, u32)> {
 /// { values, format, ref, header } (header: the text of the cell above a
 /// column of values, or left of a row). Text among values (not labels:
 /// c:val, c:yVal, c:bubbleSize) is no value, as Excel draws nothing for it.
-fn source(b: &Book, n: &Node) -> J {
-    let labels = !matches!(n.name.as_str(), "val" | "yVal" | "bubbleSize");
+fn source(b: &Book, n: Element<'_>) -> J {
+    let labels = !matches!(n.name(), "val" | "yVal" | "bubbleSize");
     let Some(src) = DataSource::read(n) else { return J::Null };
     let numeric = src.numeric();
     // The cache (and literals): values by point index.
@@ -217,12 +177,12 @@ fn source(b: &Book, n: &Node) -> J {
 }
 
 /// The text of a series name (c:tx) or title (c:tx with c:rich or c:strRef).
-fn text_of(b: &Book, tx: &Node) -> Option<String> {
+fn text_of(b: &Book, tx: Element<'_>) -> Option<String> {
     if tx.find("rich").is_some() {
         return Some(tx.rich_text());
     }
     if let Some(v) = tx.child("v") {
-        return Some(v.text.clone());
+        return Some(v.text().into_owned());
     }
     let s = source(b, tx);
     let parts: Vec<String> = s["values"]
@@ -244,7 +204,7 @@ const GROUPS: &[&str] = &[
     "areaChart", "area3DChart", "scatterChart", "bubbleChart", "radarChart", "stockChart", "surfaceChart", "surface3DChart",
 ];
 
-fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &AutoColors) -> Map<String, J> {
+fn chart_json(b: &Book, root: Element<'_>, theme: &HashMap<String, String>, auto: &AutoColors) -> Map<String, J> {
     let mut out = Map::new();
     let Some(chart) = root.child("chart") else { return out };
     if let Some(t) = chart.child("title") {
@@ -256,10 +216,10 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
     let Some(plot) = chart.child("plotArea") else { return out };
     out.insert("dataTable".into(), J::Bool(plot.child("dTable").is_some()));
     let mut groups = Vec::new();
-    for g in plot.children.iter().filter(|c| GROUPS.contains(&c.name.as_str())) {
-        let line = matches!(g.name.as_str(), "lineChart" | "line3DChart" | "scatterChart" | "radarChart" | "stockChart");
+    for g in plot.elements().filter(|c| GROUPS.contains(&c.name())) {
+        let line = matches!(g.name(), "lineChart" | "line3DChart" | "scatterChart" | "radarChart" | "stockChart");
         let mut series = Vec::new();
-        for s in g.all("ser") {
+        for s in g.children("ser") {
             let mut o = Map::new();
             o.insert("name".into(), s.child("tx").and_then(|tx| text_of(b, tx)).map(J::String).unwrap_or(J::Null));
             // Lines take their color from the line; markers-only scatter from the marker.
@@ -284,7 +244,7 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
             o.insert("errBars".into(), J::Bool(s.child("errBars").is_some()));
             // Colors of single points (pies).
             let points: Vec<J> = s
-                .all("dPt")
+                .children("dPt")
                 .filter_map(|p| {
                     let idx = p.val("idx")?.parse::<u32>().ok()?;
                     let (c, _) = paint(p.child("spPr"), false, theme);
@@ -302,7 +262,7 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
             series.push(J::Object(o));
         }
         let mut o = Map::new();
-        o.insert("kind".into(), J::String(g.name.clone()));
+        o.insert("kind".into(), J::String(g.name().to_string()));
         for k in ["barDir", "grouping", "scatterStyle", "holeSize", "radarStyle"] {
             if let Some(v) = g.val(k) {
                 o.insert(k.into(), J::String(v.to_string()));
@@ -313,7 +273,7 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
         if let Some(m) = marker {
             o.insert("marker".into(), J::Bool(m));
         }
-        o.insert("axes".into(), J::Array(g.all("axId").filter_map(|a| a.attr("val")).map(|v| J::String(v.into())).collect()));
+        o.insert("axes".into(), J::Array(g.children("axId").filter_map(|a| a.attr("val")).map(|v| J::String(v.into())).collect()));
         o.insert("series".into(), J::Array(series));
         groups.push(J::Object(o));
     }
@@ -321,9 +281,9 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
     // The automatic colors of points (pies whose slices have no color of their own).
     out.insert("autoColors".into(), J::Array((0..64).filter_map(|i| auto.nth(i)).map(J::String).collect()));
     let mut axes = Vec::new();
-    for a in plot.children.iter().filter(|c| matches!(c.name.as_str(), "catAx" | "dateAx" | "valAx" | "serAx")) {
+    for a in plot.elements().filter(|c| matches!(c.name(), "catAx" | "dateAx" | "valAx" | "serAx")) {
         let mut o = Map::new();
-        o.insert("kind".into(), J::String(a.name.clone()));
+        o.insert("kind".into(), J::String(a.name().to_string()));
         o.insert("id".into(), J::String(a.val("axId").unwrap_or("").into()));
         o.insert("pos".into(), J::String(a.val("axPos").unwrap_or("").into()));
         o.insert("deleted".into(), J::Bool(a.val_flag("delete").unwrap_or(false)));
@@ -349,12 +309,12 @@ fn chart_json(b: &Book, root: &Node, theme: &HashMap<String, String>, auto: &Aut
 }
 
 /// The kind of a chartEx chart (waterfall, funnel, treemap, ...).
-fn chart_ex_kind(root: &Node) -> String {
+fn chart_ex_kind(root: Element<'_>) -> String {
     root.find("series").and_then(|s| s.attr("layoutId")).unwrap_or("chartEx").to_string()
 }
 
 /// "E2:L18" for the cells an anchor covers.
-fn anchor_range(a: &Node) -> J {
+fn anchor_range(a: Element<'_>) -> J {
     match anchor_cells(a) {
         Some((f, Some(t))) => J::String(format!("{}:{}", super::xlsx::cell(f.0, f.1), super::xlsx::cell(t.0, t.1))),
         Some((f, None)) => J::String(super::xlsx::cell(f.0, f.1)),
@@ -362,42 +322,41 @@ fn anchor_range(a: &Node) -> J {
     }
 }
 
+/// The drawing of a sheet as the model has it now, with its parts.
+pub(super) fn sheet_parts(b: &Book, sheet: &str) -> Option<SheetDrawing> {
+    let ws = b.wb.sheet_by_name(sheet).ok()?;
+    ws.has_drawing_object().then(|| SheetDrawing::of(ws, &b.wb.theme_colors()))
+}
+
 /// Calls f with the anchor, the graphic frame, the relationship type and
-/// the part of each chart on a sheet, in the order of its drawing.
-fn each_chart(parts: &ChartParts, sheet: &str, mut f: impl FnMut(&Node, &Node, &str, &str)) {
-    if parts.files.is_empty() {
-        return;
-    }
-    let Some(sheet_part) = parts.sheet_part(sheet) else { return };
-    let mut drawings: Vec<String> =
-        parts.rels(&sheet_part).into_values().filter(|(t, _)| t.ends_with("/drawing")).map(|(_, p)| p).collect();
-    drawings.sort();
-    for d in drawings {
-        let Some(drawing) = parts.xml(&d) else { continue };
-        let rels = parts.rels(&d);
-        for anchor in drawing.children.iter().filter(|c| c.name.ends_with("Anchor")) {
-            let Some(frame) = anchor.find("graphicFrame") else { continue };
-            let Some(data) = frame.find("graphicData") else { continue };
-            let Some(id) = data.children.iter().find(|c| c.name == "chart").and_then(|c| c.attr("id")) else { continue };
-            let Some((kind, part)) = rels.get(id) else { continue };
-            f(anchor, frame, kind, part);
-        }
+/// the part of each chart of a sheet's drawing, in its order.
+fn each_chart(parts: &SheetDrawing, mut f: impl FnMut(Element<'_>, Element<'_>, &str, &str)) {
+    let Some(drawing) = parts.drawing() else { return };
+    let rels = parts.drawing_rels();
+    for anchor in drawing.elements().filter(|c| c.name().ends_with("Anchor")) {
+        let Some(frame) = anchor.find("graphicFrame") else { continue };
+        let Some(data) = frame.find("graphicData") else { continue };
+        let Some(id) = data.elements().find(|c| c.name() == "chart").and_then(|c| c.attr("id")) else { continue };
+        let Some((kind, part)) = rels.get(id) else { continue };
+        f(anchor, frame, kind, part);
     }
 }
 
 /// The charts on a sheet, in the order of its drawing.
 pub fn sheet_charts(b: &Book, sheet: &str) -> Vec<J> {
     let mut out = Vec::new();
-    let Some(parts) = &b.charts else { return out };
+    let Some(parts) = sheet_parts(b, sheet) else { return out };
+    let parts = &parts;
     let theme = parts.theme_colors();
-    each_chart(parts, sheet, |anchor, frame, kind, part| {
-        let Some(root) = parts.xml(part) else { return };
+    each_chart(parts, |anchor, frame, kind, part| {
+        let Some(tree) = parts.xml(part) else { return };
+        let Some(root) = tree.top() else { return };
         let mut o = if kind.ends_with("/chartEx") {
             let mut m = Map::new();
-            m.insert("chartEx".into(), J::String(chart_ex_kind(&root)));
+            m.insert("chartEx".into(), J::String(chart_ex_kind(root)));
             m
         } else {
-            chart_json(b, &root, &theme, &AutoColors::of_chart(parts, part, &theme))
+            chart_json(b, root, &theme, &AutoColors::of_chart(parts, part, &theme))
         };
         let name = frame.path(&["nvGraphicFramePr", "cNvPr"]).and_then(|c| c.attr("name")).unwrap_or("");
         o.insert("name".into(), J::String(name.to_string()));

@@ -52,7 +52,7 @@ sqlite.check(p) / sqlite.repair(p) / sqlite.backups(p)
 - 数: `ROUNDHALF`（Excel の ROUND）・`ROUNDUP`・`ROUNDDOWN`・`INT`・`QUOTIENT`。丸める前に 15 桁に丸める
   （`ROUNDUP(0.1 + 0.2, 1)` = 0.3、`ROUNDHALF(1.005, 2)` = 1.01）。SQLite の `round` は `round(2.675, 2)` = 2.67・
   `round(1.005, 2)` = 1.0 で、負の桁は無視される。
-- 文字列: `LEFT`・`RIGHT`・`MID`・`LEN`・`FIND`・`TEXT`（`numfmt.rs` の表示書式。日付の書式なら日付として）。
+- 文字列: `LEFT`・`RIGHT`・`MID`・`LEN`・`FIND`・`TEXT`（`numfmt.rs`＝`gridcraft-numfmt` の表示書式。日付の書式なら日付として）。
 - 日付: `YEAR`・`MONTH`・`DAY`・`WEEKDAY`・`EDATE`・`EOMONTH`・`DATEDIF`。日付は xljs が保存する文字列（`/` 区切りも可）か
   Excel のシリアル値。日付を返す関数は `"2026-04-01"`。
 - 失敗せずに NULL を返す（SQLite の日付関数と同じ。生成列の計算が失敗すると INSERT が失敗するため）。

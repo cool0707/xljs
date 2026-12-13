@@ -38,6 +38,7 @@ if [ "$branch" != "$main" ] && git ls-remote --exit-code --heads "$url" "$branch
     for crate in $crates; do
       echo "$crate = { path = \"$dir/gridcraft/${crate#gridcraft-}\" }"
     done
+    echo "spreadsheet-calc = { path = \"$dir/calc\" }"
   } >> .cargo/config.toml
   echo "::notice title=spreadsheet-core::using spreadsheet-core's branch $branch"
   exit 0

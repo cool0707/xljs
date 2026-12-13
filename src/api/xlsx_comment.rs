@@ -115,9 +115,19 @@ fn threads(b: &Book, ws: &Worksheet, only: Option<(u32, u32)>) -> Json {
     Json::Array(out.collect())
 }
 
+/// The workbook's default font and whether its notes are in Japanese Excel's
+/// note font: what a new note is written with.
+fn note_look(b: &Book) -> NoteLook {
+    (b.wb.font_metrics(), b.wb.japanese_notes(), b.wb.new_vml_block())
+}
+
+/// The default font of the workbook, whether its notes are in the note font of Japanese
+/// Excel, and the block of shape numbers of a VML drawing made for a sheet ([`note_look`]).
+type NoteLook = (umya_spreadsheet::metrics::FontMetrics, bool, u32);
+
 /// Writes the note in place of the thread `root` again (or removes it when
-/// the thread is gone).
-fn sync_fallback(ws: &mut Worksheet, root: &str) {
+/// the thread is gone), as Excel writes it (`look`: [`note_look`]).
+fn sync_fallback(ws: &mut Worksheet, root: &str, look: NoteLook) {
     let list = ws.threaded_comments();
     let Some(first) = list.iter().find(|c| c.id() == root) else {
         ws.comments_mut().retain(|c| !(c.uid() == root || c.author() == fallback_author(root)));
@@ -128,18 +138,18 @@ fn sync_fallback(ws: &mut Worksheet, root: &str) {
     for r in list.iter().filter(|c| c.parent_id() == root) {
         text.push_str(&format!("\n{}\n{}", t!("xlsx.comment.fallbackReply"), r.text()));
     }
-    let notes = ws.comments_mut();
-    let i = match notes.iter().position(|c| c.uid() == root || c.author() == fallback_author(root)) {
-        Some(i) => i,
-        None => {
-            let mut c = Comment::default();
-            c.new_comment((col, row));
-            c.set_author(fallback_author(root)).set_uid(root);
-            notes.push(c);
-            notes.len() - 1
+    let (font, japanese, block) = look;
+    match ws.comments().iter().position(|c| c.uid() == root || c.author() == fallback_author(root)) {
+        Some(i) => {
+            ws.comments_mut()[i].set_note_text(&text, japanese);
         }
-    };
-    notes[i].set_text_string(text);
+        None => {
+            let sizes = umya_spreadsheet::drawingml::sizes::Sizes::of(ws, font);
+            let mut c = Comment::new_note((col, row), &text, &fallback_author(root), japanese, &sizes);
+            c.set_uid(root);
+            ws.add_note(c, block);
+        }
+    }
 }
 
 /// The thread a comment `id` belongs to (its own id for the first).
@@ -172,13 +182,15 @@ fn add_comment(b: &mut Book, sheet: &str, r: &str, parent: &str, text: &str, nam
     let mut c = ThreadedComment::default();
     c.coordinate_mut().set_col_num(col).set_row_num(row);
     c.set_id(&id).set_person_id(person).set_parent_id(parent).set_text(text).set_d_t(date_in(date));
+    let look = note_look(b);
     let ws = b.layout_mut(sheet)?;
     ws.add_threaded_comments(c);
-    sync_fallback(ws, if parent.is_empty() { &id } else { parent });
+    sync_fallback(ws, if parent.is_empty() { &id } else { parent }, look);
     Ok(id)
 }
 
 fn edit_comment(b: &mut Book, sheet: &str, id: &str, field: &str, v: &rquickjs::Value) -> Result<()> {
+    let look = note_look(b);
     let ws = b.layout_mut(sheet)?;
     let root = root_of(ws, id).ok_or_else(|| err!("xlsx.comment.deleted"))?;
     match field {
@@ -198,16 +210,17 @@ fn edit_comment(b: &mut Book, sheet: &str, id: &str, field: &str, v: &rquickjs::
             }
         }
     }
-    sync_fallback(ws, &root);
+    sync_fallback(ws, &root, look);
     Ok(())
 }
 
 fn delete_comment(b: &mut Book, sheet: &str, id: &str) -> Result<()> {
+    let look = note_look(b);
     let ws = b.layout_mut(sheet)?;
     let Some(root) = root_of(ws, id) else { return Ok(()) };
     // The first of a thread takes its replies with it.
     ws.threaded_comments_mut().retain(|c| c.id() != id && c.parent_id() != id);
-    sync_fallback(ws, &root);
+    sync_fallback(ws, &root, look);
     Ok(())
 }
 
@@ -221,24 +234,8 @@ fn set_note(b: &mut Book, sheet: &str, r: &str, text: Option<String>, name: &str
         None if thread => return Ok(()),
         _ => {}
     }
-    let ws = b.layout_mut(sheet)?;
-    let notes = ws.comments_mut();
-    let found = notes.iter().position(|c| at(col, row)(c.coordinate()));
-    match (text, found) {
-        (None, Some(i)) => {
-            notes.remove(i);
-        }
-        (None, None) => {}
-        (Some(text), Some(i)) => {
-            notes[i].set_text_string(text);
-        }
-        (Some(text), None) => {
-            let mut c = Comment::default();
-            c.new_comment((col, row));
-            c.set_author(name).set_text_string(text);
-            notes.push(c);
-        }
-    }
+    let (font, japanese, block) = note_look(b);
+    b.layout_mut(sheet)?.put_note((col, row), text.as_deref(), name, font, japanese, block);
     Ok(())
 }
 

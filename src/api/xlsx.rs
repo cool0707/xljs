@@ -30,10 +30,6 @@ pub struct Book {
     pub closed: bool,
     /// The font of the Normal style (name, size).
     pub default_font: (String, f64),
-    /// The parts of the file with its charts (None for a new workbook).
-    pub charts: Option<super::xlsx_chart::ChartParts>,
-    /// The workbook changed where charts are (Book::parts_changed).
-    pub parts_stale: bool,
     /// The workbook's own table styles (tableStyles in styles.xml) by name.
     pub table_styles: std::collections::HashMap<String, super::xlsx_table::StyleDef>,
     /// The pictures placed in cells (empty for a new workbook).
@@ -64,7 +60,7 @@ impl Book {
         let default_font = wb.default_font().unwrap_or(("Calibri".into(), 11.0));
         let date1904 = wb.date1904();
         let table_styles = super::xlsx_table::custom_styles(&wb);
-        Book { wb, path, date1904, fresh: false, closed: false, default_font, charts: None, parts_stale: false, table_styles, cell_images: Default::default(), calc: Default::default(), touched: Default::default(), shape: Default::default(), areas: Default::default() }
+        Book { wb, path, date1904, fresh: false, closed: false, default_font, table_styles, cell_images: Default::default(), calc: Default::default(), touched: Default::default(), shape: Default::default(), areas: Default::default() }
     }
 
     pub fn sheet(&self, name: &str) -> Result<&Worksheet> {
@@ -108,25 +104,6 @@ impl Book {
         self.touched.get_mut().everything();
     }
 
-    /// The drawings and charts moved (rows and columns inserted or deleted,
-    /// sheets copied or renamed): the parts read for them (charts) are read
-    /// again from the workbook before they are next used (fresh_parts).
-    pub fn parts_changed(&mut self) {
-        if self.charts.as_ref().is_some_and(|c| !c.files.is_empty()) {
-            self.parts_stale = true;
-        }
-    }
-
-    /// Reads the parts of the charts again when they changed.
-    pub fn fresh_parts(&mut self) {
-        if !std::mem::take(&mut self.parts_stale) {
-            return;
-        }
-        if let Ok(data) = self.to_bytes() {
-            self.charts = Some(super::xlsx_chart::ChartParts::collect(&data));
-        }
-    }
-
     /// The workbook as xlsx bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut buf = Cursor::new(Vec::new());
@@ -147,10 +124,9 @@ pub fn open_bytes(data: &[u8], path: String) -> Result<Book> {
     if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(Error::msg("the encrypted file is not supported"));
     }
-    let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data), true).map_err(zerr)?;
+    let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data)).map_err(zerr)?;
     let mut b = Book::new(wb, path);
-    b.charts = Some(super::xlsx_chart::ChartParts::collect(data));
-    b.cell_images = super::xlsx_cellimage::CellImages::collect(data);
+    b.cell_images = super::xlsx_cellimage::CellImages::collect(&b.wb);
     Ok(b)
 }
 
@@ -444,7 +420,7 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
             }
             Ok(Value::new_number(ctx.clone(), *f))
         }
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+        raw @ CellRawValue::String(_) => {
             let s = raw_text(raw);
             if s.is_empty() {
                 return Ok(Value::new_null(ctx.clone()));
@@ -463,7 +439,6 @@ pub(crate) fn cell_value<'js>(ctx: &Ctx<'js>, b: &Book, c: Option<&umya_spreadsh
 pub(crate) fn raw_text(raw: &CellRawValue) -> &str {
     match raw {
         CellRawValue::String(s) => s,
-        CellRawValue::Lazy(s) => s,
         _ => "",
     }
 }
@@ -471,7 +446,7 @@ pub(crate) fn raw_text(raw: &CellRawValue) -> &str {
 fn has_value(c: &umya_spreadsheet::Cell) -> bool {
     match c.raw_value() {
         CellRawValue::Empty => false,
-        raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => !raw_text(raw).is_empty(),
+        raw @ CellRawValue::String(_) => !raw_text(raw).is_empty(),
         _ => true,
     }
 }
@@ -491,7 +466,7 @@ impl Used {
     pub(crate) fn has(self, c: &umya_spreadsheet::Cell) -> bool {
         let filled = match c.raw_value() {
             CellRawValue::Empty => false,
-            raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => {
+            raw @ CellRawValue::String(_) => {
                 let s = raw_text(raw);
                 !if self.skip_blank { s.trim().is_empty() } else { s.is_empty() }
             }
@@ -505,9 +480,8 @@ impl Used {
     pub(crate) fn area(self, ws: &Worksheet) -> Option<(u32, u32, u32, u32)> {
         let merges = Merges::new(ws);
         let mut area: Option<(u32, u32, u32, u32)> = None;
-        for c in ws.cells() {
+        for (col, row, c) in ws.cells() {
             if self.has(c) {
-                let (col, row) = (c.coordinate().col_num(), c.coordinate().row_num());
                 let Some((c2, r2)) = self.reach(&merges, col, row) else { continue };
                 let a = area.get_or_insert((col, row, c2, r2));
                 *a = (a.0.min(col), a.1.min(row), a.2.max(c2), a.3.max(r2));
@@ -535,10 +509,9 @@ impl Used {
 /// up to the last one with a value, each up to its last value.
 pub(crate) fn rows(ws: &Worksheet) -> Vec<Vec<(u32, &umya_spreadsheet::Cell)>> {
     let mut by_row: std::collections::BTreeMap<u32, Vec<(u32, &umya_spreadsheet::Cell)>> = Default::default();
-    for c in ws.cells() {
+    for (col, row, c) in ws.cells() {
         if has_value(c) {
-            let co = c.coordinate();
-            by_row.entry(co.row_num()).or_default().push((co.col_num(), c));
+            by_row.entry(row).or_default().push((col, c));
         }
     }
     let last = by_row.keys().next_back().copied().unwrap_or(0);
@@ -560,14 +533,13 @@ pub(crate) fn grid(ws: &Worksheet, fill: bool) -> Vec<Vec<Option<&umya_spreadshe
     let merges = Merges::new(ws);
     let mut by_row: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, &umya_spreadsheet::Cell>> = Default::default();
     let (mut width, mut height) = (0, 0);
-    for c in ws.cells() {
+    for (col, row, c) in ws.cells() {
         if has_value(c) {
-            let co = c.coordinate();
-            if !merges.is_empty() && merges.covered(co.col_num(), co.row_num()) {
+            if !merges.is_empty() && merges.covered(col, row) {
                 continue;
             }
-            by_row.entry(co.row_num()).or_default().insert(co.col_num(), c);
-            (width, height) = (width.max(co.col_num()), height.max(co.row_num()));
+            by_row.entry(row).or_default().insert(col, c);
+            (width, height) = (width.max(col), height.max(row));
         }
     }
     if fill {
@@ -759,7 +731,6 @@ pub(super) fn install(n: &N) {
         let sheet = a.str(1);
         let charts = with_book(h, a, |b| {
             b.sheet(&sheet).map_err(|e| a.throw(&e))?;
-            b.fresh_parts();
             Ok(super::xlsx_chart::sheet_charts(b, &sheet))
         })?;
         a.ret(serde_json::Value::Array(charts).to_string())
@@ -820,7 +791,6 @@ pub(super) fn install(n: &N) {
             if b.fresh && from == "Sheet1" {
                 b.fresh = false;
             }
-            b.parts_changed();
             Ok(())
         })?;
         a.undefined()
@@ -916,7 +886,7 @@ pub(super) fn install(n: &N) {
             let (col, row) = cell_at(a, b, &sheet, &r)?;
             let c = b.cell_mut(&sheet, col, row).map_err(|e| a.throw(&e))?;
             let text = match c.raw_value() {
-                raw @ (CellRawValue::String(_) | CellRawValue::Lazy(_)) => raw_text(raw).to_string(),
+                raw @ CellRawValue::String(_) => raw_text(raw).to_string(),
                 CellRawValue::RichText(t) => t.text().to_string(),
                 _ if reading.is_none() => String::new(),
                 _ => return Err(a.throw(&err!("xlsx.phoneticNotText", r.clone()))),
@@ -931,8 +901,7 @@ pub(super) fn install(n: &N) {
                     c.cell_value_mut().set_phonetic_runs(&[], None);
                 }
             }
-            // PHONETIC reads the furigana of the whole workbook.
-            b.calc_reset();
+            // (PHONETIC asks the cell for its furigana: the cell is one written, `cell_mut`.)
             Ok(())
         })?;
         a.undefined()
@@ -1080,9 +1049,9 @@ pub(super) fn install(n: &N) {
     });
 }
 
-/// The width of a column without a width of its own.
-pub(crate) const DEFAULT_COL_WIDTH: f64 = 9.140625;
-
+/// Makes the columns c1 to c2 `w` wide as Excel's 列の幅 shows it (VBA's
+/// `ColumnWidth`: characters of the default font, without the padding of the
+/// cell).
 pub(crate) fn set_col_width(b: &mut Book, sheet: &str, c1: &str, c2: &str, w: f64) -> Result<()> {
     let (mut x, mut y) = (column_number(c1)?, column_number(c2)?);
     if y < x {
@@ -1091,17 +1060,18 @@ pub(crate) fn set_col_width(b: &mut Book, sheet: &str, c1: &str, c2: &str, w: f6
     if !(0.0..=255.0).contains(&w) {
         return Err(Error::msg("the width of the column must be less than or equal to 255 characters"));
     }
+    let font = b.wb.font_metrics();
     let ws = b.layout_mut(sheet)?;
     for c in x..=y {
-        let name = column_name(c as i64)?;
-        ws.column_dimension_mut(&name).set_width(w);
+        ws.set_column_width(c, w, font);
     }
     Ok(())
 }
 
+/// The width of the column as Excel's 列の幅 shows it (the sheet's default
+/// for a column without a width of its own, 0 for a hidden one).
 pub(crate) fn col_width(b: &Book, sheet: &str, col: &str) -> Result<f64> {
     let n = column_number(col)?;
     let ws = b.sheet(sheet)?;
-    let name = column_name(n as i64)?;
-    Ok(ws.column_dimension(&name).map(|c| c.width()).filter(|w| *w > 0.0).unwrap_or(DEFAULT_COL_WIDTH))
+    Ok(ws.column_width(n, b.wb.font_metrics()))
 }

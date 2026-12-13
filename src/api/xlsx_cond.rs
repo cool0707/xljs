@@ -88,14 +88,14 @@ pub fn sheet_rules(ws: &Worksheet) -> Vec<Rule> {
     // Excel 2010 rules, to join the data bars written in both places by id.
     let mut ext: Vec<Option<(&ConditionalFormattingRule, Vec<Area>)>> = Vec::new();
     for cf in ws.conditional_formatting_2010_collection() {
-        let ranges = sqref(&cf.sequence_of_references().get_sqref());
+        let ranges = sqref(&cf.sequence_of_references().sqref());
         for r in cf.conditional_collection() {
             ext.push(Some((r, ranges.clone())));
         }
     }
     let mut rules = Vec::new();
     for cf in ws.conditional_formatting_collection() {
-        let ranges = sqref(&cf.sequence_of_references().get_sqref());
+        let ranges = sqref(&cf.sequence_of_references().sqref());
         for r in cf.conditional_collection() {
             let mut rule = read_rule(r, false);
             rule.ranges = ranges.clone();
@@ -174,7 +174,7 @@ fn read_rule(r: &ConditionalFormattingRule, x14: bool) -> Rule {
         above_average: r.above_average(),
         equal_average: r.equal_average(),
         std_dev: r.std_dev().max(0) as u32,
-        formulas: r.formula_collection().iter().map(|f| f.address_str().trim().to_string()).collect(),
+        formulas: r.formula_collection().iter().map(|f| f.text().trim().to_string()).collect(),
         dxf: r.style().map(style_dxf),
         show_value: true,
         ..Default::default()

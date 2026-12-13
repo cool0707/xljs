@@ -22,17 +22,6 @@ pub(crate) fn read<R: Read + Seek>(zr: &mut ZipArchive<R>, name: &str) -> Option
     read_file(zr.by_name(name).ok()?)
 }
 
-/// The contents of the part name, whatever the case of its name (part
-/// names are case-insensitive: Excel writes rdrichvalue.xml, others
-/// rdRichValue.xml).
-pub(crate) fn read_any_case<R: Read + Seek>(zr: &mut ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    if let Some(b) = read(zr, name) {
-        return Some(b);
-    }
-    let real = zr.file_names().find(|n| n.eq_ignore_ascii_case(name))?.to_string();
-    read(zr, &real)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,7 +33,7 @@ mod tests {
         zw.start_file("xl/rdRichValue.xml", zip::write::SimpleFileOptions::default()).unwrap();
         zw.write_all(b"<x/>").unwrap();
         let mut zr = ZipArchive::new(Cursor::new(zw.finish().unwrap().into_inner())).unwrap();
-        assert_eq!(read_any_case(&mut zr, "xl/rdrichvalue.xml").as_deref(), Some(&b"<x/>"[..]));
+        assert_eq!(read(&mut zr, "xl/rdRichValue.xml").as_deref(), Some(&b"<x/>"[..]));
         assert!(read(&mut zr, "xl/rdrichvalue.xml").is_none());
         assert!(read_file(std::io::repeat(0).take(MAX_PART + 1)).is_none());
     }
