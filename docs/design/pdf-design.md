@@ -170,12 +170,12 @@ Excel 2010 の拡張（`extLst` の `x14:conditionalFormattings`。負の値と�
 ### セルに配置した画像（`src/api/xlsx_cellimage.rs`）
 
 Excel の「セルに配置」の画像はリッチ値で、セルの値としてはエラー `#VALUE!` になる。spreadsheet-core はセルの `vm` を持ち、
-リッチ値の部品を中身を見ずに読んだまま書き戻す（7 章）。`vm` がどの画像を指すかは、ブックを開いたときにここで読んでおく（`Book::cell_images`）。
+リッチ値の部品を読んだまま書き戻し、その画像を読む（`Workbook::cell_pictures`・`Workbook::rich_value_of`。7 章）。ブックを開いたときに、同じ部品の画像を 1 つにまとめてここに持っておく（`Book::cell_images`）。
 
 - セル: `<c r="B2" t="e" vm="1"><v>#VALUE!</v></c>`。`vm`（1 から）→ `xl/metadata.xml` の `valueMetadata` の `bk` → `rc t`（`XLRICHVALUE` の `metadataType`）`v`
   → `futureMetadata name="XLRICHVALUE"` の `bk` → `xlrd:rvb i` → `xl/richData/rdrichvalue.xml` の `rv`。`rv` の値はその構造（`rdrichvaluestructure.xml` の `s`）のキーの順で、
   `_rvRel:LocalImageIdentifier` が `richValueRel.xml` の `rel` の位置（→ そのリレーションの `xl/media/*`）、`Text` が代替テキスト。
-  部品はブックのリレーションの種類（`sheetMetadata` `rdRichValue` `rdRichValueStructure` `richValueRel`）から探す（名前の大文字・小文字は問わない）。
+  この対応は spreadsheet-core が読む（値のメタデータは `CellMetadata`、リッチ値の部品はブックのリレーションの種類から探した `RichData`）。
 - `IMAGE("https://…")`（構造 `_webImage`）は画像がファイルにないので空欄にする（`#VALUE!` は出さない）。EMF/WMF も空欄。
 - 画像として扱うのは、`vm`（`Cell::value_meta_index`）が画像を指し、値がエラーのままのセル（`CellImages::of`）。スクリプトが値や数式を書くと
   `vm` を外す（`Book::cell_mut`。エラーを返す数式を書いても画像ではない）。`vm` はセルが持つので、行・列の挿入・削除では画像もセルと一緒に動く。
