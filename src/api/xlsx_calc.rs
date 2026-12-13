@@ -1316,7 +1316,7 @@ pub fn cell_image(b: &Book, sheet: &str, col: u32, row: u32) -> Option<usize> {
     let c = b.sheet(sheet).ok()?.cell((col, row))?;
     match c.raw_value() {
         CellRawValue::Error(_) => {
-            if let Some(i) = b.cell_images.of(c) {
+            if let Some(i) = b.cell_images.of(&b.wb, c) {
                 return Some(i);
             }
         }
@@ -1400,7 +1400,7 @@ impl Pictures<'_> {
         if v != Value::Error(CellError::Value) {
             return v;
         }
-        if let Some(i) = self.b.wb.sheet_collection().get(sheet).and_then(|ws| ws.cell((c.col + 1, c.row + 1))).and_then(|x| self.b.cell_images.of(x)) {
+        if let Some(i) = self.b.wb.sheet_collection().get(sheet).and_then(|ws| ws.cell((c.col + 1, c.row + 1))).and_then(|x| self.b.cell_images.of(&self.b.wb, x)) {
             return self.stand_in(i);
         }
         if depth >= MAX_PICTURE_DEPTH || self.g.st.formula(sheet, c).is_none() {

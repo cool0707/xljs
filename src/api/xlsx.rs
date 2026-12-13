@@ -126,7 +126,7 @@ pub fn open_bytes(data: &[u8], path: String) -> Result<Book> {
     }
     let wb = umya_spreadsheet::reader::xlsx::read_reader(Cursor::new(data)).map_err(zerr)?;
     let mut b = Book::new(wb, path);
-    b.cell_images = super::xlsx_cellimage::CellImages::collect(data);
+    b.cell_images = super::xlsx_cellimage::CellImages::collect(&b.wb);
     Ok(b)
 }
 
